@@ -1,0 +1,27 @@
+# .gitignore for Python/FastAPI backend and React frontend
+
+# Backend
+/backend/__pycache__/
+/backend/venv/
+/backend/.env
+/backend/*.pyc
+/backend/*.pyo
+/backend/*.pyd
+/backend/Pipfile
+/backend/Pipfile.lock
+
+# Frontend
+/frontend/node_modules/
+/frontend/build/
+/frontend/.env
+/frontend/.DS_Store
+
+# General
+*.log
+*.sqlite3
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+*.log
+.env

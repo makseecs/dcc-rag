@@ -1,0 +1,27 @@
+# fastapi==0.115.0
+# uvicorn==0.21.1
+# chromadb==0.5.23 # Vector Database
+# langchain-community==0.3.7 # Utils for text splitting
+# langchain-ollama==0.2.2 # Ollama embedding provider
+# langchain-redis==0.1.2 # Redis semantic cache provider
+# ollama==0.4.4 # Local inference
+# PyMuPDF==1.24.14 # PDF Document loader
+# sentence-transformers==3.3.1 # CrossEncoder Re-ranking
+# pydantic-settings==2.5.2
+# pydantic==2.9.2
+# python-dotenv==1.0.1
+
+fastapi==0.115.9
+uvicorn==0.21.1
+chromadb==0.5.23  # Vector Database
+langchain==0.3.7  # Added for consistency
+langchain-community==0.3.7  # Utils for text splitting
+langchain-core==0.3.34  # Added for compatibility with langchain packages
+langchain-ollama==0.2.2  # Ollama embedding provider
+langchain-redis==0.1.2  # Redis semantic cache provider
+ollama==0.4.4  # Local inference
+PyMuPDF==1.24.14  # PDF Document loader
+sentence-transformers==3.3.1  # CrossEncoder Re-ranking
+pydantic-settings==2.5.2
+pydantic==2.9.2
+python-dotenv==1.0.1

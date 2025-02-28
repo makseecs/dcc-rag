@@ -1,0 +1,38 @@
+{
+    "name": "rag-chat-frontend",
+    "version": "1.0.0",
+    "scripts": {
+        "start": "react-app-rewired start",
+        "build": "react-app-rewired build",
+        "test": "react-app-rewired test",
+        "eject": "react-scripts eject"
+    },
+    "dependencies": {
+        "@ant-design/icons": "^4.8.3",
+        "antd": "^5.24.2",
+        "axios": "^0.27.2",
+        "react": "^17.0.2",
+        "react-dom": "^17.0.2",
+        "react-scripts": "5.0.1"
+    },
+    "browserslist": {
+        "production": [
+            ">0.2%",
+            "not dead",
+            "not op_mini all"
+        ],
+        "development": [
+            "last 1 chrome version",
+            "last 1 firefox version",
+            "last 1 safari version"
+        ]
+    },
+    "devDependencies": {
+        "css-loader": "^7.1.2",
+        "customize-cra": "^1.0.0",
+        "less": "^4.2.2",
+        "less-loader": "^12.2.0",
+        "react-app-rewired": "^2.2.1",
+        "style-loader": "^4.0.0"
+    }
+}

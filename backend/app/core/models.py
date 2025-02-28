@@ -1,0 +1,30 @@
+from pydantic import BaseModel
+from datetime import datetime
+from typing import List, Optional
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+    timestamp: datetime
+
+class ChatSession(BaseModel):
+    session_id: str
+    name: str
+    messages: List[ChatMessage] = []  # Default to empty list if not provided
+    created_at: datetime
+    last_updated: datetime
+
+    class Config:
+        # Allow arbitrary types for compatibility with datetime
+        arbitrary_types_allowed = True
+
+class SettingsUpdate(BaseModel):
+    chunk_size: Optional[int] = None
+    chunk_overlap: Optional[int] = None
+    llm_model_name: Optional[str] = None  # Renamed from model_name
+    embedding_model: Optional[str] = None
+    batch_size: Optional[int] = None
+
+class DocumentUpload(BaseModel):
+    option: str  # "Primary (Chat-Specific)", "Cache (Shared)", "Shared Knowledge"

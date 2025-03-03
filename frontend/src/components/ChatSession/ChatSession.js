@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { List, Button, Input, message } from 'antd';
-import { api } from '../services/api';
+import api from '../../services/api';
 
 function ChatSession({ selectedSession, setSelectedSession }) {
   const [sessions, setSessions] = useState([]);

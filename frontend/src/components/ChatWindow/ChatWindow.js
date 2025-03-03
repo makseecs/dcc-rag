@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { List, Input, Button, message, Typography, Spin } from 'antd';
-import { api } from '../services/api';
+import { api } from '../../services/api';
 import './ChatWindow.css'; // New CSS file for custom styles
+import MarkdownViewer from '../../shared/components/markdown/MarkdownViewer';
 
 const { Text, Paragraph } = Typography;
 
@@ -36,7 +37,7 @@ function ChatWindow({ sessionId }) {
       setMessages(prev => [...prev, { role: 'assistant', content: 'Bot is thinking', timestamp: new Date() }]);
 
       // Send message to server and get full response
-      const response = await fetch(`http://localhost:8000/api/chat/sessions/${sessionId}/message`, {
+      const response = await fetch(`http://192.168.1.149:8000/api/chat/sessions/${sessionId}/message`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -130,7 +131,7 @@ function ChatWindow({ sessionId }) {
             {msg.content === 'Bot is thinking' ? (
               <Spin size="small" /> // Show spinner for "Bot is thinking"
             ) : (
-              formatMessage(msg.content)
+              <MarkdownViewer markdownContent={msg.content} />
             )}
           </div>
           {msg.timestamp && msg.content !== 'Bot is thinking' && (

@@ -6,13 +6,11 @@ from datetime import datetime
 
 app = FastAPI(title="RAG Chat Backend")
 
-print("Loading routers:", chat, documents, settings)  # Debug print
-print("Settings router:", settings.router if hasattr(settings, 'router') else "No router attribute")  # Debug settings router
 
 # CORS for frontend communication
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=["http://localhost:3000", "http://192.168.1.149:3000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { Layout, Menu } from 'antd';
 import { UploadOutlined, SettingOutlined } from '@ant-design/icons';
-import ChatSession from './components/ChatSession';
+import ChatSession from './components/ChatSession/ChatSession';
 import DocumentUpload from './components/DocumentUpload';
 import SettingsModal from './components/SettingsModal';
-import ChatWindow from './components/ChatWindow';
+import ChatWindow from './components/ChatWindow/ChatWindow';
 import './styles/App.css';
 
 const { Sider, Content } = Layout;
@@ -16,18 +16,14 @@ function App() {
     return (
         <Layout style={{ minHeight: '100vh' }}>
             <Sider width={250} className="sider">
-                <div className="logo">RAG Chat</div>
+                <div className="logo">DCC RAG Chat</div>
                 <ChatSession selectedSession={selectedSession} setSelectedSession={setSelectedSession} />
+                {selectedSession && (<DocumentUpload selectedSession={selectedSession} /> )}
                 <Menu theme="dark" mode="inline">
-                    {selectedSession && (
-                        // asdasdas
-                        <Menu.Item key="upload" icon={<UploadOutlined />}>
-                            <DocumentUpload selectedSession={selectedSession} />
-                        </Menu.Item>
-                    )}
-                    <Menu.Item key="settings" icon={<SettingOutlined />} onClick={() => setSettingsVisible(true)}>
+                    
+                    {/* <Menu.Item key="settings" icon={<SettingOutlined />} onClick={() => setSettingsVisible(true)}>
                         Advanced Settings
-                    </Menu.Item>
+                    </Menu.Item> */}
                 </Menu>
             </Sider>
             <Layout>

@@ -3,6 +3,8 @@
 # Backend
 /backend/__pycache__/
 /backend/venv/
+/backend/demo-rag-chroma/
+/venv/
 /backend/.env
 /backend/*.pyc
 /backend/*.pyo

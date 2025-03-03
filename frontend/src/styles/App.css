@@ -161,6 +161,7 @@ html, body, #root {
     background: #fff;
     border-radius: 8px;
     box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+    padding: 20px;
   }
   
   /* Document upload */
@@ -170,6 +171,7 @@ html, body, #root {
     border-radius: 0;
     box-shadow: none;
     width: 100%;
+    margin-left: 20px;
   }
   
   .document-upload .ant-radio-group {
@@ -178,16 +180,16 @@ html, body, #root {
     flex-direction: column;
     gap: 8px; /* Increased gap for better spacing */
     font-size: 14px;
-    color: #333; /* Changed to dark color for better visibility */
+    color: white; /* Changed to dark color for better visibility */
   }
   
   .document-upload .ant-radio {
     margin-right: 8px;
-    color: #333; /* Changed to dark color for better visibility */
+    color: white; /* Changed to dark color for better visibility */
   }
   
   .document-upload .ant-radio-wrapper {
-    color: #333; /* Changed to dark color for better visibility */
+    color:white; /* Changed to dark color for better visibility */
   }
   
   .document-upload .ant-upload {

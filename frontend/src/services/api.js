@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 const apiUrl = axios.create({
-  baseURL: 'http://localhost:8000/api',
+  baseURL: 'http://192.168.1.149:8000/api',
 });
 
 export const api = {
@@ -10,7 +10,7 @@ export const api = {
   deleteSession: (sessionId) => apiUrl.delete(`/chat/sessions/${sessionId}`),
   clearHistory: (sessionId) => apiUrl.post(`/chat/sessions/${sessionId}/clear`),
   sendMessage: (sessionId, prompt) => {
-    return fetch(`http://localhost:8000/api/chat/sessions/${sessionId}/message`, {
+    return fetch(`http://192.168.1.149:8000/api/chat/sessions/${sessionId}/message`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     LLM_URL_EMBEDDINGS: str = "http://192.168.1.149:11434/api/embeddings"
     EMBEDDING_MODEL: str = "nomic-embed-text:latest"
     BATCH_SIZE: int = 50
-    REDIS_URL: str = "redis://localhost:6380"
+    REDIS_URL: str = "redis://192.168.1.149:6380"
     CHROMA_PATH: str = "./demo-rag-chroma"
 
     class Config:

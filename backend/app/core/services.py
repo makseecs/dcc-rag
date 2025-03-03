@@ -32,7 +32,7 @@ To answer the question:
 1. Thoroughly analyze the context, identifying key information relevant to the question.
 2. Organize your thoughts and plan your response to ensure a logical flow of information.
 3. Format your response EXACTLY as follows in Markdown:
-   - Use **bold** for headings (e.g., **Tasks Completed by Yasser Elbatal:**).
+   - Use **bold** for headings.
    - Use numbered lists for tasks, starting each line with "n. " where n is the number (e.g., 1. Device Sharing: Completed), ensuring each list item is on a new line with a single newline (\n) after each item.
    - Separate sections (e.g., tasks for different people) with double newlines (\n\n).
    - Include a description for each task on the same line after the task name and status (e.g., "1. Device Sharing: Completed - Description: Working on Device Sharing issues").
@@ -91,7 +91,7 @@ def process_document(file_content: bytes) -> List[Document]:
         os.unlink(temp_file_path)
 
 def get_vector_collection(collection_name: str) -> chromadb.Collection:
-    ollama_ef = OllamaEmbeddingFunction(url="http://localhost:11434/api/embeddings", model_name=settings.EMBEDDING_MODEL)
+    ollama_ef = OllamaEmbeddingFunction(url= settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
     chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
     return chroma_client.get_or_create_collection(name=collection_name, embedding_function=ollama_ef, metadata={"hnsw:space": "cosine"})
 

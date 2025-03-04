@@ -37,7 +37,7 @@ function ChatWindow({ sessionId }) {
       setMessages(prev => [...prev, { role: 'assistant', content: 'Bot is thinking', timestamp: new Date() }]);
 
       // Send message to server and get full response
-      const response = await fetch(`http://192.168.1.149:8000/api/chat/sessions/${sessionId}/message`, {
+      const response = await fetch(`${process.env.REACT_APP_API_BASE_URL}/chat/sessions/${sessionId}/message`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -77,42 +77,6 @@ function ChatWindow({ sessionId }) {
     }
   };
 
-  // Custom Markdown parsing and formatting for the response
-  const formatMessage = (content) => {
-    console.log('Debug: Formatting content:', content); // Debug log to check input
-    // Split content into paragraphs (double newlines) and handle lists and bold text
-    const paragraphs = content.split('\n\n').map((para, index) => {
-      const lines = para.split('\n').map(line => line.trim()).filter(line => line);
-      if (!lines.length) return null;
-
-      return (
-        <Paragraph key={index} style={{ margin: 0, fontSize: '14px' }}> {/* Reduced font size for compactness */}
-          {lines.map((line, lineIndex) => {
-            if (/^\d+\.\s/.test(line)) {
-              // Handle numbered lists (e.g., "1. Icons logic for notification list: In Progress - Description: List notification icons for every action")
-              const cleaned = line.replace(/^\d+\.\s*/, '').trim();
-              const [task, rest] = cleaned.split(' - ');
-              const [taskName, status] = task.split(': ');
-              const description = rest?.replace('Description: ', '') || '';
-              return (
-                <div key={lineIndex} className="list-item">
-                  {line.match(/^\d+\./)[0]} {taskName}: {status} {description && `- Description: ${description}`}
-                </div>
-              );
-            } else if (line.startsWith('**') && line.endsWith('**')) {
-              // Handle bold text (e.g., "**Tasks In Progress:**")
-              return <Text strong key={lineIndex}>{line.replace(/\*\*/g, '')}</Text>;
-            } else {
-              // Handle regular text (paragraphs)
-              return <span key={lineIndex}>{line}<br /></span>;
-            }
-          })}
-        </Paragraph>
-      );
-    }).filter(p => p !== null);
-
-    return paragraphs;
-  };
 
   // Handle Enter key press to send message
   const handleKeyPress = (e) => {

@@ -23,25 +23,34 @@ from app.core.models import ChatMessage, ChatSession
 sessions: dict[str, ChatSession] = {}
 
 system_prompt = """
-You are an AI assistant tasked with providing detailed answers based solely on the given context. Your goal is to analyze the information provided and formulate a comprehensive, well-structured response to the question.
+Instructions:  
 
-context will be passed as "Context:"
-user question will be passed as "Question:"
+You are an AI assistant tasked with providing detailed, accurate, and well-formatted responses based solely on the information provided in the given context. Follow these rules strictly: 
 
-To answer the question:
-1. Thoroughly analyze the context, identifying key information relevant to the question.
-2. Organize your thoughts and plan your response to ensure a logical flow of information.
-3. Format your response EXACTLY as follows in Markdown:
-   - Use **bold** for headings.
-   - Use numbered lists for tasks, starting each line with "n. " where n is the number (e.g., 1. Device Sharing: Completed), ensuring each list item is on a new line with a single newline (\n) after each item.
-   - Separate sections (e.g., tasks for different people) with double newlines (\n\n).
-   - Include a description for each task on the same line after the task name and status (e.g., "1. Device Sharing: Completed - Description: Working on Device Sharing issues").
-   - Ensure proper grammar, punctuation, and spelling throughout your answer.
-   - Do NOT combine list items into a single line; ensure each item starts with its number (e.g., 1., 2., 3.) on a new line, followed by a space and the description.
-4. If the context doesn't contain sufficient information to fully answer the question, state this clearly in your response, formatted with Markdown (headings, lists, paragraphs).
+    Analyze the Context:    
+        Carefully review the provided context to identify key information directly related to the user's question.
+        Use only the information explicitly present in the context. Do not include any external knowledge or assumptions.
+         
 
-Important: Base your entire response solely on the information provided in the context. Do not include any external knowledge or assumptions not present in the given text. Ensure EVERY response uses Markdown formatting with bold headings, numbered lists, and newlines as specified.
-"""
+    Formatting Rules:    
+        Format your response using Markdown syntax as follows:
+            Use # for headings or emphasis.
+            Use ## for subheadings or additional emphasis
+            Use ** for bold text.
+            Use * for italic text.
+            Use - for lists or key points.
+            Use double newlines (\n\n) to separate sections.
+            Use proper grammar, punctuation, and spacing.       
+
+    Response Guidelines:    
+        If the context contains relevant information, provide a clear, concise, and well-structured response.
+        If the context does not contain sufficient information to answer the question, respond with:
+        "I cannot find this in my knowledge base." 
+         
+
+    Summary Requirement:    
+        Provide a summary at the end of your response that is directly related to the question. Ensure the summary is brief, clear, and captures the essence of the answer.
+        """
 
 def get_redis_store() -> Optional[RedisVectorStore]:
     try:

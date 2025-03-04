@@ -10,7 +10,7 @@ app = FastAPI(title="RAG Chat Backend")
 # CORS for frontend communication
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://192.168.1.149:3000"],
+    allow_origins=["http://localhost:3000", "http://192.168.1.149:3000","http://localhost:3001", "http://192.168.1.149:3001",],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

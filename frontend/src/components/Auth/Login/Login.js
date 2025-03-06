@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Form, Input, Button, notification } from "antd";
 import { useNavigate } from "react-router-dom";
 import authApi from "../../../services/authService";
@@ -6,8 +6,14 @@ import { useAuth } from "../../../contexts/AuthContext/AuthContext";
 
 const Login = () => {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { login, user } = useAuth();
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      navigate("/dashboard", { replace: true });
+    }
+  }, [user, navigate]);
 
   const onFinish = async (values) => {
     setLoading(true);
@@ -15,8 +21,11 @@ const Login = () => {
       const response = await authApi.login(values.email, values.password);
       const token = response.data.access_token;
       localStorage.setItem("token", token);
-      login(token);
-      navigate("/dashboard");
+      await login(token); // Wait for login to complete
+
+      setTimeout(() => {
+        navigate("/dashboard", { replace: true });
+      }, 100);
     } catch (error) {
       notification.error({
         message: "Login Failed",

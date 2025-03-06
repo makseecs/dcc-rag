@@ -1,34 +1,71 @@
 import React, { useState } from "react";
-import axios from "axios";
+import { Form, Input, Button, notification } from "antd";
 import { useNavigate } from "react-router-dom";
 import authApi from "../../../services/authService";
 
 const Signup = () => {
-    const [username, setUsername] = useState("");
-    const [email, setEmail] = useState("");
-    const [password, setPassword] = useState("");
     const navigate = useNavigate();
+    const [loading, setLoading] = useState(false);
 
-    const handleSignup = async (e) => {
-        e.preventDefault();
+    const onFinish = async (values) => {
+        setLoading(true);
         try {
-            await authApi.signup(username, email, password);
-            alert("User registered successfully");
+            await authApi.signup(values.username, values.email, values.password);
+            notification.success({
+                message: "Registration Successful",
+                description: "Please login with your credentials",
+            });
             navigate("/login");
         } catch (error) {
-            alert("Failed to register user");
+            notification.error({
+                message: "Registration Failed",
+                description: error.response?.data?.detail || "Failed to register user",
+            });
+        } finally {
+            setLoading(false);
         }
     };
 
     return (
-        <div className="auth-page">
-            <h2>Sign Up</h2>
-            <form onSubmit={handleSignup}>
-                <input type="text" placeholder="Username" value={username} onChange={(e) => setUsername(e.target.value)} required />
-                <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-                <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-                <button type="submit">Sign Up</button>
-            </form>
+        <div style={{
+            maxWidth: "400px",
+            margin: "100px auto",
+            padding: "20px",
+            border: "1px solid #ccc",
+            borderRadius: "8px",
+        }}>
+            <h2 style={{ textAlign: "center" }}>Sign Up</h2>
+            <Form layout="vertical" onFinish={onFinish}>
+                <Form.Item
+                    label="Username"
+                    name="username"
+                    rules={[{ required: true, message: "Please enter your username!" }]}
+                >
+                    <Input placeholder="Enter your username" />
+                </Form.Item>
+                <Form.Item
+                    label="Email"
+                    name="email"
+                    rules={[
+                        { required: true, message: "Please enter your email!" },
+                        { type: "email", message: "Please enter a valid email!" }
+                    ]}
+                >
+                    <Input placeholder="Enter your email" />
+                </Form.Item>
+                <Form.Item
+                    label="Password"
+                    name="password"
+                    rules={[{ required: true, message: "Please enter your password!" }]}
+                >
+                    <Input.Password placeholder="Enter your password" />
+                </Form.Item>
+                <Form.Item>
+                    <Button type="primary" htmlType="submit" block loading={loading}>
+                        Sign Up
+                    </Button>
+                </Form.Item>
+            </Form>
         </div>
     );
 };

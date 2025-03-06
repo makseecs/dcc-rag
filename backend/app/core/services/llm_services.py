@@ -4,7 +4,7 @@ import tempfile
 import uuid
 import re
 from io import StringIO
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 from datetime import datetime
 from passlib.context import CryptContext 
 import chromadb
@@ -20,7 +20,7 @@ from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
 from app.core.config import settings, db
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
-
+from bson import ObjectId
 
 sessions: dict[str, ChatMessage] = {}
 
@@ -107,13 +107,25 @@ def get_vector_collection(collection_name: str) -> chromadb.Collection:
     return chroma_client.get_or_create_collection(name=collection_name, embedding_function=ollama_ef, metadata={"hnsw:space": "cosine"})
 
 def add_to_vector_collection(splits: List[Document], collection_name: str, file_name: str):
-    collection = get_vector_collection(collection_name)
-    for i in range(0, len(splits), settings.BATCH_SIZE):
-        batch = splits[i:i + settings.BATCH_SIZE]
-        documents = [split.page_content for split in batch]
-        metadatas = [split.metadata for split in batch]
-        ids = [f"{file_name}_{i + idx}" for idx in range(len(batch))]
-        collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
+    """
+    Add document chunks and their embeddings to ChromaDB.
+    """
+    # Initialize ChromaDB collection
+    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
+    chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
+    collection = chroma_client.get_or_create_collection(
+        name=collection_name,
+        embedding_function=ollama_ef,
+        metadata={"hnsw:space": "cosine"}
+    )
+
+    # Prepare data for upsert
+    documents = [split.page_content for split in splits]
+    metadatas = [{"source": file_name, **split.metadata} for split in splits]
+    ids = [f"{file_name}_{i}" for i in range(len(splits))]
+
+    # Upsert into ChromaDB
+    collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
 
 def query_collection(prompt: str, collection_name: str) -> dict:
     collection = get_vector_collection(collection_name)
@@ -134,16 +146,33 @@ def re_rank_cross_encoders(prompt: str, documents: List[str]) -> Tuple[str, List
     relevant_text_ids = [rank["corpus_id"] for rank in ranks]
     return relevant_text, relevant_text_ids
 
-from datetime import datetime
-from typing import List, Union
-from app.core.models import ChatMessage  # Ensure this import is correct
 
 async def call_llm(
-    context: str,
     prompt: str,
+    chat_id: str,
+    user_id: str,
     chat_history: List[Union[ChatMessage, dict]] = None,  # Allow both ChatMessage and dict
     session_id: str = None
 ) -> str:
+    """
+    Call the LLM with context derived from the knowledge base and chat history.
+    """
+    # Fetch the chat document to determine associated knowledge bases
+    chat = await db.chats.find_one({"_id": ObjectId(chat_id), "user_id": user_id})
+    if not chat:
+        raise ValueError("Chat not found or you do not have permission to access it.")
+    
+    # Get the list of knowledge base IDs associated with this chat
+    kb_ids = chat.get("shared_knowledge_bases", [])
+    knowledge_bases = await db.knowledge_bases.find(
+        {"_id": {"$in": [ObjectId(kb_id) for kb_id in kb_ids]}}
+    ).to_list(None)
+    
+    # Combine knowledge base content into a single context string
+    kb_content = "\n".join([kb["content"] for kb in knowledge_bases])
+    context = f"{kb_content}"  # Use knowledge base content as the context
+    
+    # Prepare the messages for the LLM
     messages = [{"role": "system", "content": system_prompt}]
     
     if chat_history:
@@ -157,6 +186,7 @@ async def call_llm(
                 )
             messages.append({"role": msg.role, "content": msg.content})
     
+    # Add the user's current prompt with the context
     messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
     
     # Use non-streaming mode to get the full response at once

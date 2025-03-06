@@ -1,0 +1,36 @@
+import axios from "axios";
+
+const apiUrl = axios.create({
+  baseURL:
+    process.env.REACT_APP_API_BASE_URL || "http://192.168.1.149:8001/api",
+});
+
+export const documentApi = {
+  uploadDocument: (token, formData, chat_id) => {
+    formData.append("chat_id", chat_id);
+    return apiUrl.post("/knowledge_base/knowledge-bases/upload", formData, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+  fetchDocumentsForChat: (token, chatId) => {
+    return apiUrl.get(`/knowledge_base/knowledge-bases/chat/${chatId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+  removeKnowledgeBaseFromChat: (token, kbId, chatId) => {
+    return apiUrl.post(
+      "/knowledge_base/knowledge-bases/remove-from-chat",
+      null,
+      {
+        params: {
+          user_id: token, // Ensure user_id is stored in localStorage
+          kb_id: kbId,
+          chat_id: chatId,
+        },
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+  },
+};
+
+export default documentApi;

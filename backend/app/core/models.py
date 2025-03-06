@@ -50,6 +50,8 @@ class Chat(BaseModel):
 
 class KnowledgeBase(BaseModel):
     user_id: str
+    chat_id: Optional[str] = None  
     name: str
     content: str
+    file_name: str
     created_at: datetime = datetime.utcnow()

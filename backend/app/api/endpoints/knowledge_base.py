@@ -1,0 +1,128 @@
+# app/api/endpoints/knowledge_base.py
+
+from typing import List
+from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status, Header, Form, Query
+from app.core.config import db
+
+from app.core.services.knowledge_base_service import (
+    remove_knowledge_base_from_chat,
+    upload_document,
+    get_user_knowledge_bases,
+    share_knowledge_base_with_chat,
+)
+from app.core.services.auth_service import verify_token
+
+router = APIRouter(tags=["Knowledge Base"])
+
+@router.post("/knowledge-bases/upload", response_model=dict)
+async def upload_document_endpoint(
+    file: UploadFile = File(...),
+    chat_id: str = Form(...),  # Add chat_id as a required form field
+    authorization: str = Header(None)
+):
+    """
+    Upload a document (PDF, DOC, TXT) to create a knowledge base.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    try:
+        # Process the uploaded file
+        file_content = await file.read()
+        kb_data = await upload_document(
+            user_id=user_id,
+            file_name=file.filename,
+            file_content=file_content,
+            chat_id=chat_id 
+        )
+        return {"message": "Document uploaded successfully", "kb_id": kb_data["kb_id"]}
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    
+@router.get("/knowledge-bases", response_model=list)
+async def get_user_knowledge_bases_endpoint(authorization: str = Header(None)):
+    """
+    Retrieve all knowledge bases for the authenticated user.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    try:
+        kbs = await get_user_knowledge_bases(user_id=user_id)
+        return kbs
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+@router.post("/knowledge-bases/{kb_id}/share", response_model=dict)
+async def share_knowledge_base_endpoint(
+    kb_id: str,
+    chat_id: str,
+    authorization: str = Header(None)
+):
+    """
+    Share a knowledge base with a specific chat.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    try:
+        await share_knowledge_base_with_chat(user_id=user_id, kb_id=kb_id, chat_id=chat_id)
+        return {"message": "Knowledge base shared successfully"}
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+
+@router.get("/knowledge-bases/chat/{chat_id}", response_model=List[dict])
+async def get_documents_for_chat(chat_id: str, authorization: str = Header(None)):
+    """
+    Retrieve all documents uploaded by the user for a specific chat.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    # Query the database for documents linked to the chat
+    documents = await db.knowledge_bases.find(
+        {"user_id": user_id, "chat_id": chat_id}
+    ).to_list(None)
+    
+    return [
+        {
+            "kb_id": str(doc["_id"]),
+            "name": doc["name"],
+            "file_name": doc["file_name"],
+            "created_at": doc["created_at"],
+        }
+        for doc in documents
+    ]
+
+@router.post("/knowledge-bases/remove-from-chat")
+async def remove_kb_from_chat_endpoint(
+    user_id: str = Query(..., description="The ID of the user"),
+    kb_id: str = Query(..., description="The ID of the knowledge base"),
+    chat_id: str = Query(..., description="The ID of the chat")
+):
+    try:
+        await remove_knowledge_base_from_chat(user_id, kb_id, chat_id)
+        return {"message": "Knowledge base removed from chat successfully."}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))        

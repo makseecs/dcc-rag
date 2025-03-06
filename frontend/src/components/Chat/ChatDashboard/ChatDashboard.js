@@ -13,11 +13,18 @@ import {
   message,
   Form,
   Modal,
+  Upload,
 } from "antd";
-import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
+import {
+  DeleteOutlined,
+  PlusOutlined,
+  UploadOutlined,
+} from "@ant-design/icons";
 import chatApi from "../../../services/chatService";
 import { useAuth } from "../../../contexts/AuthContext/AuthContext";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
+import documentApi from "../../../services/documentService";
+import axios from "axios";
 
 const { Text } = Typography;
 const { Sider, Content } = Layout;
@@ -31,11 +38,19 @@ const ChatDashboard = () => {
   const [loading, setLoading] = useState(false);
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [newChatName, setNewChatName] = useState("");
+  const [documents, setDocuments] = useState([]); // State to hold documents for the selected chat
 
   // Fetch all chats for the user
   useEffect(() => {
     fetchChats();
   }, []);
+
+  // Fetch documents for the selected chat
+  useEffect(() => {
+    if (selectedChat) {
+      fetchDocumentsForChat(selectedChat.chat_id);
+    }
+  }, [selectedChat]);
 
   const fetchChats = async () => {
     try {
@@ -54,7 +69,6 @@ const ChatDashboard = () => {
     try {
       const token = localStorage.getItem("token");
       const response = await chatApi.fetchChatHistory(token, chatId);
-      console.log('chat history', response)
       setChatHistory(response.data || []);
     } catch (error) {
       console.error(
@@ -64,13 +78,27 @@ const ChatDashboard = () => {
     }
   };
 
+  const fetchDocumentsForChat = async (chatId) => {
+    try {
+      const token = localStorage.getItem("token");
+      const response = await documentApi.fetchDocumentsForChat(token, chatId);
+      setDocuments(response.data);
+    } catch (error) {
+      console.error(
+        "Failed to fetch documents for chat:",
+        error.response?.data || error.message
+      );
+      message.error("Failed to fetch documents.");
+    }
+  };
+
   const handleChatClick = (chat) => {
     setSelectedChat(chat);
     fetchChatHistory(chat.chat_id);
   };
 
   const handleMessageSubmit = async (e) => {
-    e.preventDefault();
+    // e.preventDefault();
     if (!messageInput.trim()) {
       message.warning("Message cannot be empty.");
       return;
@@ -156,6 +184,7 @@ const ChatDashboard = () => {
       if (selectedChat && selectedChat.chat_id === chatId) {
         setSelectedChat(null);
         setChatHistory([]);
+        setDocuments([]); // Clear documents when the chat is deleted
       }
       message.success("Chat deleted successfully!");
     } catch (error) {
@@ -167,133 +196,195 @@ const ChatDashboard = () => {
     }
   };
 
+  const handleFileUpload = async (file) => {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const token = localStorage.getItem("token");
+      const response = await documentApi.uploadDocument(
+        token,
+        formData,
+        selectedChat.chat_id
+      );
+      message.success("Document uploaded successfully!");
+      fetchDocumentsForChat(selectedChat.chat_id); // Refresh the document list
+    } catch (error) {
+      console.error(
+        "Failed to upload document:",
+        error.response?.data || error.message
+      );
+      message.error("Failed to upload document.");
+    }
+  };
+
   return (
     <Layout style={{ minHeight: "100vh" }}>
       {/* Sidebar */}
-      <Sider
-        width={300}
-        theme="light"
-        style={{ background: "#f5f5f5", padding: "20px" }}
-      >
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            marginBottom: "20px",
-          }}
-        >
-          <h3 style={{ fontWeight: "bold" }}>Your Chats</h3>
-          <Button type="primary" icon={<PlusOutlined />} onClick={showModal}>
+      <Sider width={300} style={{ background: "#fff" }}>
+        <div style={{ padding: "20px" }}>
+          <h3>Your Chats</h3>
+          <List
+            dataSource={chats}
+            renderItem={(chat) => (
+              <List.Item
+                onMouseEnter={(e) => {
+                  const trashIcon =
+                    e.currentTarget.querySelector(".trash-icon");
+                  if (trashIcon) trashIcon.style.visibility = "visible";
+                }}
+                onMouseLeave={(e) => {
+                  const trashIcon =
+                    e.currentTarget.querySelector(".trash-icon");
+                  if (trashIcon) trashIcon.style.visibility = "hidden";
+                }}
+                onClick={() => handleChatClick(chat)}
+                style={{
+                  cursor: "pointer",
+                  padding: "10px",
+                  borderRadius: "8px",
+                  backgroundColor:
+                    selectedChat?.chat_id === chat.chat_id
+                      ? "#d1e7fd"
+                      : "transparent",
+                  transition: "background-color 0.3s",
+                  position: "relative",
+                }}
+              >
+                {chat.title}
+                <Popconfirm
+                  title="Are you sure you want to delete this chat?"
+                  onConfirm={() => handleDeleteChat(chat.chat_id)}
+                  okText="Yes"
+                  cancelText="No"
+                >
+                  <DeleteOutlined
+                    className="trash-icon"
+                    style={{
+                      position: "absolute",
+                      right: "10px",
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      visibility: "hidden",
+                      zIndex: 999,
+                    }}
+                  />
+                </Popconfirm>
+              </List.Item>
+            )}
+          />
+          <Button
+            type="primary"
+            onClick={showModal}
+            style={{ marginTop: "20px" }}
+          >
             New Chat
           </Button>
         </div>
-        <List
-          dataSource={chats}
-          renderItem={(chat) => (
-            <List.Item
-              key={chat.chat_id}
-              onMouseEnter={(e) => {
-                const trashIcon = e.currentTarget.querySelector(".trash-icon");
-                if (trashIcon) trashIcon.style.visibility = "visible";
-              }}
-              onMouseLeave={(e) => {
-                const trashIcon = e.currentTarget.querySelector(".trash-icon");
-                if (trashIcon) trashIcon.style.visibility = "hidden";
-              }}
-              onClick={() => handleChatClick(chat)}
-              style={{
-                cursor: "pointer",
-                padding: "10px",
-                borderRadius: "8px",
-                backgroundColor:
-                  selectedChat?.chat_id === chat.chat_id
-                    ? "#d1e7fd"
-                    : "transparent",
-                transition: "background-color 0.3s",
-                position: "relative",
-              }}
-            >
-              <Text strong>{chat.title}</Text>
-              <Popconfirm
-                title="Are you sure you want to delete this chat?"
-                onConfirm={() => handleDeleteChat(chat.chat_id)}
-                okText="Yes"
-                cancelText="No"
-              >
-                <Button
-                  className="trash-icon"
-                  type="text"
-                  icon={<DeleteOutlined style={{ color: "#ff4d4f" }} />}
-                  style={{
-                    position: "absolute",
-                    right: "10px",
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    visibility: "hidden",
-                  }}
-                />
-              </Popconfirm>
-            </List.Item>
-          )}
-        />
       </Sider>
 
       {/* Main Content */}
-      <Content
-        style={{ padding: "20px", background: "#fff", minHeight: "100vh" }}
-      >
+      <Content style={{ padding: "20px" }}>
         {selectedChat ? (
-          <div>
+          <>
             {/* Chat Header */}
-            <h2 style={{ marginBottom: "20px" }}>Chat: {selectedChat.title}</h2>
+            <h3>Chat: {selectedChat.title}</h3>
+
+            {/* Uploaded Documents Section */}
+            <Card title="Uploaded Documents" style={{ marginBottom: "20px" }}>
+              {documents.length > 0 ? (
+                <List
+                  dataSource={documents}
+                  renderItem={(doc) => (
+                    <List.Item
+                      key={doc.kb_id}
+                      actions={[
+                        <Popconfirm
+                          title="Are you sure you want to remove this document?"
+                          onConfirm={async () => {
+                            try {
+                              const token = localStorage.getItem("token");
+                              await documentApi.removeKnowledgeBaseFromChat(
+                                token,
+                                doc.kb_id,
+                                selectedChat.chat_id
+                              );
+                              message.success("Document removed successfully.");
+                              fetchDocumentsForChat(selectedChat.chat_id); // Refresh the document list
+                            } catch (error) {
+                              message.error("Failed to remove document.");
+                            }
+                          }}
+                          okText="Yes"
+                          cancelText="No"
+                        >
+                          <Button type="link" danger>
+                            Remove
+                          </Button>
+                        </Popconfirm>,
+                      ]}
+                    >
+                      <Text>
+                        {doc.name} ({doc.file_name})
+                      </Text>
+                    </List.Item>
+                  )}
+                />
+              ) : (
+                <Text>No documents uploaded for this chat.</Text>
+              )}
+            </Card>
+
+            {/* Document Upload */}
+            <Upload
+              beforeUpload={(file) => {
+                handleFileUpload(file);
+                return false; // Prevent default upload behavior
+              }}
+              showUploadList={false}
+            >
+              <Button
+                icon={<UploadOutlined />}
+                style={{ marginBottom: "20px" }}
+              >
+                Upload Document
+              </Button>
+            </Upload>
 
             {/* Chat History */}
             <Card
-              style={{
-                height: "600px",
-                overflowY: "auto",
-                marginBottom: "20px",
-              }}
+              title="Chat History"
+              style={{ height: "calc(100vh - 500px)", overflowY: "auto" }}
             >
               {chatHistory.map((msg, index) => (
-                <div key={index} style={{ marginBottom: "10px" }}>
-                  <Text strong>
-                    {msg.role === "user" ? "You:" : "Assistant:"}
-                  </Text>{" "}
-                  <MarkdownViewer markdownContent={msg.content} />
+                <div key={index}>
+                  <strong>{msg.role === "user" ? "You:" : "Assistant:"}</strong>{" "}
+                  <MarkdownViewer content={msg.content} />
                 </div>
               ))}
             </Card>
 
             {/* Message Input */}
-            <form onSubmit={handleMessageSubmit}>
-              <Row gutter={16}>
-                <Col span={20}>
-                  <Input
-                    value={messageInput}
-                    onChange={(e) => setMessageInput(e.target.value)}
-                    placeholder="Type your message here..."
-                    style={{ width: "100%" }}
-                  />
-                </Col>
-                <Col span={4}>
-                  <Button
-                    type="primary"
-                    htmlType="submit"
-                    block
-                    loading={loading}
-                  >
-                    Send
-                  </Button>
-                </Col>
-              </Row>
-            </form>
-          </div>
+            <Form
+              onFinish={handleMessageSubmit}
+              layout="inline"
+              style={{ marginTop: "20px" }}
+            >
+              <Form.Item style={{ flex: 1 }}>
+                <Input
+                  value={messageInput}
+                  onChange={(e) => setMessageInput(e.target.value)}
+                  placeholder="Type your message here..."
+                  style={{ width: "100%" }}
+                />
+              </Form.Item>
+              <Button type="primary" htmlType="submit" loading={loading}>
+                Send
+              </Button>
+            </Form>
+          </>
         ) : (
-          <div style={{ textAlign: "center", marginTop: "50px" }}>
-            <Text strong>Select or create a chat to start messaging</Text>
-          </div>
+          <Text>Select or create a chat to start messaging</Text>
         )}
       </Content>
 
@@ -311,15 +402,11 @@ const ChatDashboard = () => {
           </Button>,
         ]}
       >
-        <Form layout="vertical">
-          <Form.Item label="Chat Name" required>
-            <Input
-              value={newChatName}
-              onChange={(e) => setNewChatName(e.target.value)}
-              placeholder="Enter chat name"
-            />
-          </Form.Item>
-        </Form>
+        <Input
+          value={newChatName}
+          onChange={(e) => setNewChatName(e.target.value)}
+          placeholder="Enter chat name"
+        />
       </Modal>
     </Layout>
   );

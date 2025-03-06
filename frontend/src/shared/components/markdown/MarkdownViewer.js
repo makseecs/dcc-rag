@@ -3,7 +3,7 @@ import "./MarkdownViewer.css";
 // Helper function to parse Markdown content
 const parseMarkdown = (text) => {
   // Split the text into lines
-  return text.split("\n").map((line, index) => {
+  return text?.split("\n").map((line, index) => {
     // Parse bold text (e.g., **bold**)
     let boldRegex = /\*\*(.*?)\*\*/g;
     line = line.replace(boldRegex, "$1");
@@ -44,9 +44,9 @@ const parseMarkdown = (text) => {
 };
 
 // Main Markdown Viewer Component
-const MarkdownViewer = ({ markdownContent }) => {
+const MarkdownViewer = ({ content }) => {
   return (
-    <div className="markdown-container">{parseMarkdown(markdownContent)}</div>
+    <div className="markdown-container">{parseMarkdown(content)}</div>
   );
 };
 

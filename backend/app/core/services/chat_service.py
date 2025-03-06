@@ -62,8 +62,9 @@ async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
 
     # Send the message to the LLM and get the response
     llm_response = await call_llm(
-        context="",  # You can pass context here if needed
-        prompt=content,
+        prompt=content,  # Pass only the user's message as the prompt
+        chat_id=chat_id,
+        user_id=chat["user_id"],
         chat_history=chat_history,
         session_id=str(chat["_id"])
     )
@@ -82,7 +83,6 @@ async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
         raise ValueError("Failed to update chat messages")
 
     return {"message": "Message added successfully", "response": llm_response}
-
 
 # Knowledge Base Management Services
 async def create_knowledge_base(user_id: str, name: str, content: str) -> dict:

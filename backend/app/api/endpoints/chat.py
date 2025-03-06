@@ -1,67 +1,143 @@
-from fastapi import APIRouter, HTTPException, Body
-from starlette.responses import JSONResponse
-from datetime import datetime
-from typing import List
-from app.core.models import ChatMessage, ChatSession
-from app.core.services import create_chat_session, call_llm, query_semantic_cache, query_collection, re_rank_cross_encoders, sessions
+from fastapi import APIRouter,Depends, Header, HTTPException, status
+from pydantic import BaseModel
+from app.core.services.chat_service import (
+    create_chat,
+    get_user_chats,
+    add_message_to_chat,
+    create_knowledge_base,
+    get_user_knowledge_bases,
+    delete_user_chats,
+    get_chat_history
+)
+from app.core.models import ChatMessage
+from app.core.services.auth_service import verify_token
 
-router = APIRouter()
+router = APIRouter(tags=["Chat"])
+class CreateChatRequest(BaseModel):
+    title: str
+class DeleteChatRequest(BaseModel):
+    id: str
+class AddMessageRequest(BaseModel):
+    role: str
+    content: str
 
-@router.post("/sessions", response_model=ChatSession)
-def create_session(name: str = Body(..., embed=True)):
+@router.post("/chats", response_model=dict)
+async def create_new_chat(request: CreateChatRequest, authorization: str = Header(None)):
+    """
+    Create a new chat session for the authenticated user.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]  # Extract the token from "Bearer <token>"
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    return await create_chat(user_id=user_id, title=request.title)
+
+
+@router.get("/chats", response_model=list)
+async def get_chats(authorization: str = Header(None)):
+    """
+    Retrieve all chat sessions for the authenticated user.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]  # Extract the token from "Bearer <token>"
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    return await get_user_chats(user_id=user_id)
+
+@router.delete("/chats", response_model=dict)
+async def delete_chats(request: DeleteChatRequest, authorization: str = Header(None)):
+    """
+    Delete a specific chat session for the authenticated user.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]  # Extract the token from "Bearer <token>"
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
     try:
-        return create_chat_session(name)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        await delete_user_chats(user_id=user_id, id=request.id)
+        return {"message": "Chat deleted successfully"}
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-@router.get("/sessions", response_model=List[ChatSession])
-def get_sessions():
-    return list(sessions.values())
+@router.get("/chats/{chat_id}/history", response_model=list)
+async def get_chat_history_endpoint(chat_id: str, authorization: str = Header(None)):
+    """
+    Retrieve the chat history for a specific chat session.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]  # Extract the token from "Bearer <token>"
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    try:
+        # Fetch chat history from the database
+        chat_history = await get_chat_history(chat_id=chat_id, user_id=user_id)
+        return chat_history
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    
+@router.post("/chats/{chat_id}/messages", response_model=dict)
+async def add_message(chat_id: str, request: AddMessageRequest, authorization: str = Header(None)):
+    """
+    Add a message to a specific chat session and get the LLM's response.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]  # Extract the token from "Bearer <token>"
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    try:
+        # Add the message to the chat and get the LLM's response
+        response = await add_message_to_chat(chat_id=chat_id, role=request.role, content=request.content)
+        return response
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-@router.delete("/sessions/{session_id}")
-def delete_session(session_id: str):
-    if session_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found")
-    del sessions[session_id]
-    return {"message": "Session deleted"}
+@router.post("/knowledge-bases", response_model=dict)
+async def create_new_knowledge_base(name: str, content: str, authorization: str = Header(None)):
+    """
+    Create a new knowledge base entry for the authenticated user.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]  # Extract the token from "Bearer <token>"
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    return await create_knowledge_base(user_id=user_id, name=name, content=content)
 
-@router.post("/sessions/{session_id}/clear")
-def clear_history(session_id: str):
-    if session_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found")
-    sessions[session_id].messages = []
-    sessions[session_id].last_updated = datetime.now()
-    return {"message": "History cleared"}
 
-@router.post("/sessions/{session_id}/message")
-async def send_message(session_id: str, prompt: str = Body(..., embed=True)):
-    if session_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found")
-    session = sessions[session_id]
+@router.get("/knowledge-bases", response_model=list)
+async def get_knowledge_bases(authorization: str = Header(None)):
+    """
+    Retrieve all knowledge base entries for the authenticated user.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
     
-    cached_results = query_semantic_cache(prompt)
-    if cached_results:
-        answer = cached_results[0][0].metadata["answer"]
-        session.messages.extend([ChatMessage(role="user", content=prompt, timestamp=datetime.now()), ChatMessage(role="assistant", content=answer, timestamp=datetime.now())])
-        return JSONResponse(content={"answer": answer})
+    token = authorization.split(" ")[1]  # Extract the token from "Bearer <token>"
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
     
-    # Query collections for context
-    chat_results = query_collection(prompt, f"chat_{session_id}")
-    shared_results = query_collection(prompt, "shared_knowledge")
-    all_docs = list(set(chat_results.get("documents")[0] + shared_results.get("documents")[0]))
-    
-    if not all_docs:
-        answer = "No results found."
-        session.messages.extend([ChatMessage(role="user", content=prompt, timestamp=datetime.now()), ChatMessage(role="assistant", content=answer, timestamp=datetime.now())])
-        return JSONResponse(content={"answer": answer})
-    
-    # Get relevant text for context
-    relevant_text, _ = re_rank_cross_encoders(prompt, all_docs)
-    
-    # Get the full LLM response (non-streaming)
-    answer = await call_llm(relevant_text, prompt, session.messages, session_id)
-    
-    # Update session after receiving full response
-    session.last_updated = datetime.now()
-    
-    return JSONResponse(content={"answer": answer})
+    return await get_user_knowledge_bases(user_id=user_id)

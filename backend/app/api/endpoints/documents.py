@@ -1,5 +1,5 @@
 from fastapi import APIRouter, UploadFile, HTTPException, Form
-from app.core.services import create_cached_contents, process_document, add_to_vector_collection
+from app.core.services.llm_services import create_cached_contents, process_document, add_to_vector_collection
 from app.core.models import DocumentUpload
 
 router = APIRouter()

@@ -8,6 +8,7 @@ class ChatMessage(BaseModel):
     content: str
     timestamp: datetime
 
+
 class ChatSession(BaseModel):
     session_id: str
     name: str
@@ -19,6 +20,7 @@ class ChatSession(BaseModel):
         # Allow arbitrary types for compatibility with datetime
         arbitrary_types_allowed = True
 
+
 class SettingsUpdate(BaseModel):
     chunk_size: Optional[int] = None
     chunk_overlap: Optional[int] = None
@@ -26,5 +28,28 @@ class SettingsUpdate(BaseModel):
     embedding_model: Optional[str] = None
     batch_size: Optional[int] = None
 
+
 class DocumentUpload(BaseModel):
     option: str  # "Primary (Chat-Specific)", "Cache (Shared)", "Shared Knowledge"
+
+
+# New Models for User Management
+class User(BaseModel):
+    username: str
+    email: str
+    password_hash: str
+    created_at: datetime = datetime.utcnow()
+
+
+class Chat(BaseModel):
+    user_id: str
+    title: str
+    messages: List[ChatMessage] = []
+    created_at: datetime = datetime.utcnow()
+
+
+class KnowledgeBase(BaseModel):
+    user_id: str
+    name: str
+    content: str
+    created_at: datetime = datetime.utcnow()

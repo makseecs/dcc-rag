@@ -6,7 +6,7 @@ import re
 from io import StringIO
 from typing import List, Optional, Tuple
 from datetime import datetime
-
+from passlib.context import CryptContext 
 import chromadb
 import ollama
 from langchain_community.document_loaders import PyMuPDFLoader
@@ -17,10 +17,12 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import CrossEncoder
 from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
 
-from app.core.config import settings
-from app.core.models import ChatMessage, ChatSession
+from app.core.config import settings, db
+from app.core.models import Chat, KnowledgeBase, ChatMessage
+from datetime import datetime
 
-sessions: dict[str, ChatSession] = {}
+
+sessions: dict[str, ChatMessage] = {}
 
 system_prompt = """
 Instructions:  
@@ -59,11 +61,11 @@ def get_redis_store() -> Optional[RedisVectorStore]:
     except Exception as e:
         raise Exception(f"Failed to initialize Redis store: {str(e)}")
 
-def create_chat_session(name: str) -> ChatSession:
+def create_chat_session(name: str) -> ChatMessage:
     if not name.strip():
         raise ValueError("Chat name cannot be empty.")
     session_id = str(uuid.uuid4())
-    session = ChatSession(
+    session = ChatMessage(
         session_id=session_id,
         name=name,
         messages=[],  # Explicitly set to empty list
@@ -132,11 +134,27 @@ def re_rank_cross_encoders(prompt: str, documents: List[str]) -> Tuple[str, List
     relevant_text_ids = [rank["corpus_id"] for rank in ranks]
     return relevant_text, relevant_text_ids
 
-async def call_llm(context: str, prompt: str, chat_history: List[ChatMessage] = None, session_id: str = None) -> str:
+from datetime import datetime
+from typing import List, Union
+from app.core.models import ChatMessage  # Ensure this import is correct
+
+async def call_llm(
+    context: str,
+    prompt: str,
+    chat_history: List[Union[ChatMessage, dict]] = None,  # Allow both ChatMessage and dict
+    session_id: str = None
+) -> str:
     messages = [{"role": "system", "content": system_prompt}]
     
     if chat_history:
         for msg in chat_history[-5:]:
+            # Normalize the message to a ChatMessage object if it's a dictionary
+            if isinstance(msg, dict):
+                msg = ChatMessage(
+                    role=msg.get("role"),
+                    content=msg.get("content"),
+                    timestamp=msg.get("timestamp", datetime.now())
+                )
             messages.append({"role": msg.role, "content": msg.content})
     
     messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
@@ -260,3 +278,60 @@ class AsyncIteratorWrapper:
             return next(self.iterator)
         except StopIteration:
             raise StopAsyncIteration
+
+
+# Chat Management Services
+async def create_chat(user_id: str, title: str) -> dict:
+    """
+    Create a new chat session for a specific user.
+    """
+    chat_data = Chat(user_id=user_id, title=title, messages=[], created_at=datetime.utcnow()).dict()
+    result = await db.chats.insert_one(chat_data)
+    return {"chat_id": str(result.inserted_id), "message": "Chat created successfully"}
+
+
+async def get_user_chats(user_id: str) -> List[dict]:
+    """
+    Retrieve all chats for a specific user.
+    """
+    chats = await db.chats.find({"user_id": user_id}).to_list(None)
+    return [{"chat_id": str(chat["_id"]), "title": chat["title"], "created_at": chat["created_at"]} for chat in chats]
+
+
+async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
+    """
+    Add a message to a specific chat.
+    """
+    message = ChatMessage(role=role, content=content, timestamp=datetime.utcnow()).dict()
+    result = await db.chats.update_one({"_id": ObjectId(chat_id)}, {"$push": {"messages": message}})
+    if result.modified_count == 0:
+        raise ValueError("Chat not found or message not added")
+    return {"message": "Message added successfully"}
+
+
+# Knowledge Base Management Services
+async def create_knowledge_base(user_id: str, name: str, content: str) -> dict:
+    """
+    Create a new knowledge base entry for a specific user.
+    """
+    kb_data = KnowledgeBase(user_id=user_id, name=name, content=content, created_at=datetime.utcnow()).dict()
+    result = await db.knowledge_bases.insert_one(kb_data)
+    return {"kb_id": str(result.inserted_id), "message": "Knowledge base created successfully"}
+
+
+async def get_user_knowledge_bases(user_id: str) -> List[dict]:
+    """
+    Retrieve all knowledge bases for a specific user.
+    """
+    kbs = await db.knowledge_bases.find({"user_id": user_id}).to_list(None)
+    return [{"kb_id": str(kb["_id"]), "name": kb["name"], "created_at": kb["created_at"]} for kb in kbs]
+
+
+async def update_knowledge_base(kb_id: str, content: str) -> dict:
+    """
+    Update the content of a specific knowledge base.
+    """
+    result = await db.knowledge_bases.update_one({"_id": ObjectId(kb_id)}, {"$set": {"content": content}})
+    if result.modified_count == 0:
+        raise ValueError("Knowledge base not found or not updated")
+    return {"message": "Knowledge base updated successfully"}        

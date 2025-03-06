@@ -1,4 +1,9 @@
 from pydantic_settings import BaseSettings
+from motor.motor_asyncio import AsyncIOMotorClient
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
 
 class Settings(BaseSettings):
     CHUNK_SIZE: int = 400
@@ -10,8 +15,17 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://192.168.1.149:6380"
     CHROMA_PATH: str = "./demo-rag-chroma"
 
+    # MongoDB Configuration
+    MONGO_URI: str = os.getenv("MONGO_URI", "mongodb://localhost:27017")
+    DATABASE_NAME: str = os.getenv("DATABASE_NAME", "rag_chat")
+    SECRET_KEY: str="your_secret_key_for_jwt"
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
 
+
 settings = Settings()
+
+# MongoDB Client Initialization
+client = AsyncIOMotorClient(settings.MONGO_URI)
+db = client[settings.DATABASE_NAME]

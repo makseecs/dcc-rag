@@ -13,11 +13,8 @@ export const chatApi = {
   },
   deleteChat: (token, id) => {
     return apiUrl.delete(
-      `/chat/chats/${id}`,
-      { id },
-      {
-        headers: { Authorization: `Bearer ${token}` },
-      }
+      `/chat/chats`,
+      { data: {id}, headers: { Authorization: `Bearer ${token}` } }
     );
   },
   createChat: (token, data) => {

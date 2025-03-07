@@ -41,7 +41,7 @@ You are an AI assistant tasked with providing detailed, accurate, and well-forma
             Use ** for bold text.
             Use * for italic text.
             Use - for lists or key points.
-            Use double newlines (\n\n) to separate sections.
+            Use Single newlines (\n) to separate sections.
             Use proper grammar, punctuation, and spacing.       
 
     Response Guidelines:    
@@ -128,9 +128,14 @@ def add_to_vector_collection(splits: List[Document], collection_name: str, file_
     collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
 
 def query_collection(prompt: str, collection_name: str) -> dict:
+    """
+    Query the vector database for relevant chunks of information.
+    """
     collection = get_vector_collection(collection_name)
-    return collection.query(query_texts=[prompt], n_results=10)
-
+    response = collection.query(query_texts=[prompt], n_results=10)
+    return {
+        "results": response.get("documents", [[]])[0]  # Extract the list of documents
+    }
 def query_semantic_cache(query: str) -> Optional[List[Tuple[Document, float]]]:
     vector_store = get_redis_store()
     results = vector_store.similarity_search_with_score(query, k=1)
@@ -147,18 +152,18 @@ def re_rank_cross_encoders(prompt: str, documents: List[str]) -> Tuple[str, List
     return relevant_text, relevant_text_ids
 
 
+
 async def call_llm(
     prompt: str,
     chat_id: str,
-    user_id: str,
     chat_history: List[Union[ChatMessage, dict]] = None,  # Allow both ChatMessage and dict
     session_id: str = None
 ) -> str:
     """
-    Call the LLM with context derived from the knowledge base and chat history.
+    Call the LLM with context derived from the knowledge base (RAG) and chat history.
     """
     # Fetch the chat document to determine associated knowledge bases
-    chat = await db.chats.find_one({"_id": ObjectId(chat_id), "user_id": user_id})
+    chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
     if not chat:
         raise ValueError("Chat not found or you do not have permission to access it.")
     
@@ -168,9 +173,19 @@ async def call_llm(
         {"_id": {"$in": [ObjectId(kb_id) for kb_id in kb_ids]}}
     ).to_list(None)
     
-    # Combine knowledge base content into a single context string
+    # Combine knowledge base content into a single context string (fallback if no RAG results)
     kb_content = "\n".join([kb["content"] for kb in knowledge_bases])
-    context = f"{kb_content}"  # Use knowledge base content as the context
+    
+    # Retrieve relevant chunks using RAG
+    collection_name = f"chat_{chat_id}"  # Collection tied to the chat
+    try:
+        rag_results = retrieve_relevant_chunks(prompt, collection_name)
+    except Exception as e:
+        print(f"Error retrieving relevant chunks: {str(e)}")
+        rag_results = []
+    
+    # Use RAG results as context if available; otherwise, fallback to full knowledge base content
+    context = "\n".join(rag_results) if rag_results else kb_content
     
     # Prepare the messages for the LLM
     messages = [{"role": "system", "content": system_prompt}]
@@ -197,11 +212,9 @@ async def call_llm(
     )
     
     full_response = response['message']['content']
-    print(f"Debug: Full LLM response: {full_response}")  # Debug log to check the full response
     
     # Format the response to include newlines, paragraphs, and numbered lists in Markdown
     formatted_response = format_response(full_response)
-    print(f"Debug: Formatted response: {formatted_response}")  # Debug log to check formatted output
     
     # Update session history if session_id is provided
     if session_id and session_id in sessions:
@@ -211,6 +224,25 @@ async def call_llm(
         current_session.last_updated = datetime.now()
     
     return formatted_response
+
+
+def retrieve_relevant_chunks(prompt: str, collection_name: str) -> List[str]:
+    """
+    Retrieve relevant chunks from the vector database based on the user's prompt.
+    """
+    try:
+        # Get the vector collection
+        collection = get_vector_collection(collection_name)
+        
+        # Query the collection for relevant chunks
+        results = collection.query(query_texts=[prompt], n_results=5)
+        relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
+        
+        return relevant_chunks
+    
+    except Exception as e:
+        print(f"Error retrieving relevant chunks: {str(e)}")
+        return []
 
 def format_response(content: str) -> str:
     # Handle LLM output and format into Markdown (paragraphs, numbered lists, bold text)

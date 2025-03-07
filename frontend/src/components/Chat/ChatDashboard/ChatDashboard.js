@@ -36,6 +36,7 @@ const ChatDashboard = () => {
   const [messageInput, setMessageInput] = useState("");
   const [chatHistory, setChatHistory] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [docLoading, setDocLoading] = useState(false);
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [newChatName, setNewChatName] = useState("");
   const [documents, setDocuments] = useState([]); // State to hold documents for the selected chat
@@ -201,15 +202,20 @@ const ChatDashboard = () => {
     formData.append("file", file);
 
     try {
+      setDocLoading(true);
       const token = localStorage.getItem("token");
       const response = await documentApi.uploadDocument(
         token,
         formData,
         selectedChat.chat_id
       );
-      message.success("Document uploaded successfully!");
+      if (response.status === 200) {
+        setDocLoading(false);
+        message.success("Document uploaded successfully!");
+      }
       fetchDocumentsForChat(selectedChat.chat_id); // Refresh the document list
     } catch (error) {
+      setDocLoading(false);
       console.error(
         "Failed to upload document:",
         error.response?.data || error.message
@@ -336,7 +342,7 @@ const ChatDashboard = () => {
             </Card>
 
             {/* Document Upload */}
-            <Upload
+            {!docLoading?<Upload
               beforeUpload={(file) => {
                 handleFileUpload(file);
                 return false; // Prevent default upload behavior
@@ -349,7 +355,7 @@ const ChatDashboard = () => {
               >
                 Upload Document
               </Button>
-            </Upload>
+            </Upload>: <div>Document Uploading ... </div>}
 
             {/* Chat History */}
             <Card

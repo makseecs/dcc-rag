@@ -2,7 +2,7 @@ from typing import List
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
 from app.core.config import db
-from app.core.services.llm_services import call_llm
+from app.core.services.llm_services import call_llm, query_collection
 from bson import ObjectId
 
 
@@ -46,7 +46,8 @@ async def get_chat_history(chat_id: str, user_id: str) -> list:
 
 async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
     """
-    Add a message to a specific chat, send it to the LLM, and save the LLM's response.
+    Add a message to a specific chat, query the knowledge base for context, send it to the LLM,
+    and save the LLM's response.
     """
     # Fetch the chat session to get the chat history
     chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
@@ -60,14 +61,38 @@ async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
     user_message = ChatMessage(role=role, content=content, timestamp=datetime.utcnow()).dict()
     chat_history.append(user_message)
 
+    # Query the knowledge base for relevant context
+    collection_name = f"chat_{chat_id}"  # Collection name tied to the chat
+    try:
+        query_results = query_collection(prompt=content, collection_name=collection_name)
+        relevant_chunks = query_results.get("results", [])  # Safely extract the results
+    except Exception as e:
+        print(f"Error querying knowledge base: {str(e)}")
+    relevant_chunks = []
+
+    # Format the retrieved context into a single string
+    context = "\n".join(relevant_chunks) if relevant_chunks else None
+
+    # Prepare the prompt for the LLM
+    if context:
+        augmented_prompt = f"Context: {context}\n\nQuestion: {content}"
+    else:
+        augmented_prompt = content  # Fallback to just the user's question if no context is found
+
     # Send the message to the LLM and get the response
-    llm_response = await call_llm(
-        prompt=content,  # Pass only the user's message as the prompt
-        chat_id=chat_id,
-        user_id=chat["user_id"],
-        chat_history=chat_history,
-        session_id=str(chat["_id"])
-    )
+    try:
+        llm_response = await call_llm(
+            prompt=augmented_prompt,  # Use the augmented prompt with context
+            chat_id=chat_id,
+            chat_history=chat_history,
+            session_id=str(chat["_id"])
+        )
+    except Exception as e:
+        raise ValueError(f"Failed to generate LLM response: {str(e)}")
+
+    # Handle cases where the LLM cannot answer due to lack of context
+    if not llm_response.strip():
+        llm_response = "I cannot find this in my knowledge base."
 
     # Add the LLM's response to the chat history
     assistant_message = ChatMessage(role="assistant", content=llm_response, timestamp=datetime.utcnow()).dict()

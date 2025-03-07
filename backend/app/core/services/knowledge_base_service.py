@@ -1,13 +1,21 @@
-# app/core/services/knowledge_base_service.py
-
+import os
+import tempfile
+from datetime import datetime
 from typing import List
+
 from app.core.models import KnowledgeBase
-from app.core.config import db
+from app.core.config import db, settings
+from app.core.services.llm_services import call_llm
+
 from langchain_community.document_loaders import PyMuPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_core.documents import Document
+from langchain_ollama import OllamaEmbeddings
+from langchain_redis import RedisConfig, RedisVectorStore
+from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
+from chromadb import PersistentClient
 from bson import ObjectId
-from datetime import datetime
-import tempfile
+
 
 async def upload_document(user_id: str, file_name: str, file_content: bytes, chat_id: str) -> dict:
     """
@@ -26,31 +34,42 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
             loader = TextLoader(temp_file_path)
         else:
             raise ValueError("Unsupported file format. Only PDF and TXT files are allowed.")
-        
+
         # Load and split the document
         documents = loader.load()
-        text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+        text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=settings.CHUNK_SIZE,
+            chunk_overlap=settings.CHUNK_OVERLAP,
+            separators=["\n\n", "\n", ".", "?", "!", " ", ""]
+        )
         splits = text_splitter.split_documents(documents)
-        extracted_text = "\n".join([split.page_content for split in splits])
-        
+
+        # Add metadata (e.g., file name) to each chunk
+        for split in splits:
+            split.metadata["file_name"] = file_name
+
+        # Embed and store chunks in the vector database
+        collection_name = f"chat_{chat_id}"  # Collection tied to the chat
+        embed_and_store_chunks(splits, collection_name)
+
         # Save the knowledge base to the database
         kb_data = KnowledgeBase(
             user_id=user_id,
             chat_id=chat_id,  # Associate the knowledge base with the chat
             name=file_name,
-            content=extracted_text,
+            content="\n".join([split.page_content for split in splits]),
             file_name=file_name,
             created_at=datetime.now(),
             shared_with_chats=[chat_id]  # Automatically share with the associated chat
         ).dict()
         result = await db.knowledge_bases.insert_one(kb_data)
         return {"kb_id": str(result.inserted_id)}
-    
+
     finally:
         # Clean up the temporary file
-        import os
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
+
 
 async def get_user_knowledge_bases(user_id: str) -> list:
     """
@@ -68,6 +87,7 @@ async def get_user_knowledge_bases(user_id: str) -> list:
         for kb in kbs
     ]
 
+
 async def share_knowledge_base_with_chat(user_id: str, kb_id: str, chat_id: str):
     """
     Share a knowledge base with a specific chat.
@@ -75,22 +95,124 @@ async def share_knowledge_base_with_chat(user_id: str, kb_id: str, chat_id: str)
     kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id), "user_id": user_id})
     if not kb:
         raise ValueError("Knowledge base not found or you do not have permission to access it.")
-    
+
     # Add the chat ID to the shared_with_chats list
     await db.knowledge_bases.update_one(
         {"_id": ObjectId(kb_id)},
         {"$addToSet": {"shared_with_chats": chat_id}}
     )
 
+
 async def remove_knowledge_base_from_chat(user_id: str, kb_id: str, chat_id: str):
     """
     Remove a knowledge base from a specific chat.
     """
-    kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id), "chat_id": chat_id})
+    kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id)})
     if not kb:
         raise ValueError("Knowledge base not found or you do not have permission to access it.")
-    
+
     # Remove the chat ID from the shared_with_chats list
-    await db.knowledge_bases.delete_one(
-        {"_id": ObjectId(kb_id)}
+    await db.knowledge_bases.delete_one({"_id": ObjectId(kb_id)})
+
+
+def process_and_split_document(file_content: bytes, file_name: str) -> List[Document]:
+    """
+    Process the uploaded document, split it into chunks, and return as a list of Documents.
+    """
+    # Save the file temporarily
+    with tempfile.NamedTemporaryFile("wb", suffix=".pdf", delete=False) as temp_file:
+        temp_file.write(file_content)
+        temp_file_path = temp_file.name
+
+    try:
+        # Load the document
+        loader = PyMuPDFLoader(temp_file_path)
+        documents = loader.load()
+
+        # Split the document into smaller chunks
+        text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=settings.CHUNK_SIZE,
+            chunk_overlap=settings.CHUNK_OVERLAP,
+            separators=["\n\n", "\n", ".", "?", "!", " ", ""]
+        )
+        splits = text_splitter.split_documents(documents)
+
+        # Add metadata (e.g., file name) to each chunk
+        for split in splits:
+            split.metadata["file_name"] = file_name
+
+        return splits
+    finally:
+        os.unlink(temp_file_path)
+
+
+def embed_and_store_chunks(splits: List[Document], collection_name: str):
+    """
+    Embed the document chunks and store them in a vector database.
+    """
+    # Initialize embeddings and vector store
+    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
+    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
+    collection = chroma_client.get_or_create_collection(
+        name=collection_name,
+        embedding_function=ollama_ef,
+        metadata={"hnsw:space": "cosine"}
     )
+
+    # Prepare data for upsert
+    documents = [split.page_content for split in splits]
+    metadatas = [split.metadata for split in splits]
+    ids = [f"{split.metadata['file_name']}_{i}" for i, split in enumerate(splits)]  
+   
+    # Upsert chunks into the collection
+    collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
+
+
+def retrieve_relevant_chunks(prompt: str, collection_name: str) -> List[str]:
+    """
+    Retrieve relevant chunks from the vector database based on the user's prompt.
+    """
+    # Get the vector collection
+    collection = get_vector_collection(collection_name)
+
+    # Query the collection for relevant chunks
+    results = collection.query(query_texts=[prompt], n_results=5)
+    relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
+    return relevant_chunks
+
+
+def get_vector_collection(collection_name: str):
+    """
+    Get or create a ChromaDB collection for storing embeddings.
+    """
+    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
+    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
+    return chroma_client.get_or_create_collection(
+        name=collection_name,
+        embedding_function=ollama_ef,
+        metadata={"hnsw:space": "cosine"}
+    )
+
+
+async def generate_response_with_rag(chat_id: str, prompt: str) -> str:
+    """
+    Generate a response using RAG (Retrieval-Augmented Generation).
+    """
+    collection_name = f"chat_{chat_id}"  # Collection tied to the chat
+
+    # Step 1: Retrieve relevant chunks from the vector database
+    relevant_chunks = retrieve_relevant_chunks(prompt, collection_name)
+
+    if not relevant_chunks:
+        return "I cannot find this in my knowledge base."
+
+    # Step 2: Augment the prompt with the retrieved context
+    context = "\n".join(relevant_chunks)
+    augmented_prompt = f"Context: {context}\n\nQuestion: {prompt}"
+
+    # Step 3: Send the augmented prompt to the LLM for generation
+    try:
+        response = await call_llm(context=context, prompt=prompt)
+        return response
+    except Exception as e:
+        raise ValueError(f"Failed to generate response: {str(e)}")

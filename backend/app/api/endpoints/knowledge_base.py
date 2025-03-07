@@ -1,8 +1,11 @@
 # app/api/endpoints/knowledge_base.py
 
+
 from typing import List
+
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status, Header, Form, Query
 from app.core.config import db
+
 
 from app.core.services.knowledge_base_service import (
     remove_knowledge_base_from_chat,

@@ -160,9 +160,16 @@ async def call_llm(
     session_id: str = None
 ) -> str:
     """
-    Call the LLM with context derived from the knowledge base (RAG) and chat history.
+    Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
     """
-    # Fetch the chat document to determine associated knowledge bases
+    # Step 1: Check semantic cache for a similar query
+    cached_result = query_semantic_cache(prompt)
+    if cached_result:
+        print("Debug: Using cached response.")
+        cached_response = cached_result[0][0].page_content  # Extract the cached response
+        return cached_response
+
+    # Step 2: Fetch the chat document to determine associated knowledge bases
     chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
     if not chat:
         raise ValueError("Chat not found or you do not have permission to access it.")
@@ -176,7 +183,7 @@ async def call_llm(
     # Combine knowledge base content into a single context string (fallback if no RAG results)
     kb_content = "\n".join([kb["content"] for kb in knowledge_bases])
     
-    # Retrieve relevant chunks using RAG
+    # Step 3: Retrieve relevant chunks using RAG
     collection_name = f"chat_{chat_id}"  # Collection tied to the chat
     try:
         rag_results = retrieve_relevant_chunks(prompt, collection_name)
@@ -187,7 +194,7 @@ async def call_llm(
     # Use RAG results as context if available; otherwise, fallback to full knowledge base content
     context = "\n".join(rag_results) if rag_results else kb_content
     
-    # Prepare the messages for the LLM
+    # Step 4: Prepare the messages for the LLM
     messages = [{"role": "system", "content": system_prompt}]
     
     if chat_history:
@@ -204,7 +211,7 @@ async def call_llm(
     # Add the user's current prompt with the context
     messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
     
-    # Use non-streaming mode to get the full response at once
+    # Step 5: Use non-streaming mode to get the full response at once
     response = ollama.chat(
         model=settings.MODEL_NAME,
         stream=False,  # Disable streaming to get the full response
@@ -213,10 +220,15 @@ async def call_llm(
     
     full_response = response['message']['content']
     
-    # Format the response to include newlines, paragraphs, and numbered lists in Markdown
+    # Step 6: Format the response to include newlines, paragraphs, and numbered lists in Markdown
     formatted_response = format_response(full_response)
     
-    # Update session history if session_id is provided
+    # Step 7: Update semantic cache with the new response
+    vector_store = get_redis_store()
+    vector_store.add_documents([Document(page_content=prompt, metadata={"answer": formatted_response})])
+    print("Debug: Updated semantic cache with new response.")
+    
+    # Step 8: Update session history if session_id is provided
     if session_id and session_id in sessions:
         current_session = sessions[session_id]
         current_session.messages.append(ChatMessage(role="user", content=prompt, timestamp=datetime.now()))

@@ -3,6 +3,8 @@ import csv
 import tempfile
 import uuid
 import re
+import requests
+import json
 from io import StringIO
 from typing import List, Optional, Tuple, Union
 from datetime import datetime
@@ -12,7 +14,7 @@ import ollama
 from langchain_community.document_loaders import PyMuPDFLoader
 from langchain_core.documents import Document
 from langchain_ollama import OllamaEmbeddings
-from langchain_redis import RedisConfig, RedisVectorStore
+# from langchain_redis import RedisConfig, RedisVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import CrossEncoder
 from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
@@ -23,7 +25,7 @@ from datetime import datetime
 from bson import ObjectId
 
 sessions: dict[str, ChatMessage] = {}
-
+ollama.base_url = settings.OLLAMA_URL
 system_prompt = """
 Instructions:  
 
@@ -54,12 +56,12 @@ You are an AI assistant tasked with providing detailed, accurate, and well-forma
         Provide a summary at the end of your response that is directly related to the question. Ensure the summary is brief, clear, and captures the essence of the answer.
         """
 
-def get_redis_store() -> Optional[RedisVectorStore]:
-    try:
-        embeddings = OllamaEmbeddings(model=settings.EMBEDDING_MODEL)
-        return RedisVectorStore(embeddings, config=RedisConfig(index_name="cached_contents", redis_url=settings.REDIS_URL, distance_metric="COSINE", metadata_schema=[{"name": "answer", "type": "text"}]))
-    except Exception as e:
-        raise Exception(f"Failed to initialize Redis store: {str(e)}")
+# def get_redis_store() -> Optional[RedisVectorStore]:
+#     try:
+#         embeddings = OllamaEmbeddings(model=settings.EMBEDDING_MODEL)
+#         return RedisVectorStore(embeddings, config=RedisConfig(index_name="cached_contents", redis_url=settings.REDIS_URL, distance_metric="COSINE", metadata_schema=[{"name": "answer", "type": "text"}]))
+#     except Exception as e:
+#         raise Exception(f"Failed to initialize Redis store: {str(e)}")
 
 def create_chat_session(name: str) -> ChatMessage:
     if not name.strip():
@@ -75,17 +77,17 @@ def create_chat_session(name: str) -> ChatMessage:
     sessions[session_id] = session
     return session
 
-def create_cached_contents(file_content: bytes) -> List[Document]:
-    data = file_content.decode("utf-8")
-    if not data.strip():
-        raise ValueError("Uploaded CSV file is empty.")
-    csv_reader = csv.DictReader(StringIO(data))
-    if "question" not in csv_reader.fieldnames or "answer" not in csv_reader.fieldnames:
-        raise ValueError("CSV must contain 'question' and 'answer' columns.")
-    docs = [Document(page_content=row["question"], metadata={"answer": row["answer"]}) for row in csv_reader]
-    vector_store = get_redis_store()
-    vector_store.add_documents(docs)
-    return docs
+# def create_cached_contents(file_content: bytes) -> List[Document]:
+#     data = file_content.decode("utf-8")
+#     if not data.strip():
+#         raise ValueError("Uploaded CSV file is empty.")
+#     csv_reader = csv.DictReader(StringIO(data))
+#     if "question" not in csv_reader.fieldnames or "answer" not in csv_reader.fieldnames:
+#         raise ValueError("CSV must contain 'question' and 'answer' columns.")
+#     docs = [Document(page_content=row["question"], metadata={"answer": row["answer"]}) for row in csv_reader]
+#     vector_store = get_redis_store()
+#     vector_store.add_documents(docs)
+#     return docs
 
 def process_document(file_content: bytes) -> List[Document]:
     with tempfile.NamedTemporaryFile("wb", suffix=".pdf", delete=False) as temp_file:
@@ -136,13 +138,13 @@ def query_collection(prompt: str, collection_name: str) -> dict:
     return {
         "results": response.get("documents", [[]])[0]  # Extract the list of documents
     }
-def query_semantic_cache(query: str) -> Optional[List[Tuple[Document, float]]]:
-    vector_store = get_redis_store()
-    results = vector_store.similarity_search_with_score(query, k=1)
-    if not results:
-        return None
-    match_percentage = (1 - abs(results[0][1])) * 100
-    return results if match_percentage >= 80 else None
+# def query_semantic_cache(query: str) -> Optional[List[Tuple[Document, float]]]:
+#     vector_store = get_redis_store()
+#     results = vector_store.similarity_search_with_score(query, k=1)
+#     if not results:
+#         return None
+#     match_percentage = (1 - abs(results[0][1])) * 100
+#     return results if match_percentage >= 80 else None
 
 def re_rank_cross_encoders(prompt: str, documents: List[str]) -> Tuple[str, List[int]]:
     encoder_model = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
@@ -163,11 +165,11 @@ async def call_llm(
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
     """
     # Step 1: Check semantic cache for a similar query
-    cached_result = query_semantic_cache(prompt)
-    if cached_result:
-        print("Debug: Using cached response.")
-        cached_response = cached_result[0][0].page_content  # Extract the cached response
-        return cached_response
+    # cached_result = query_semantic_cache(prompt)
+    # if cached_result:
+    #     print("Debug: Using cached response.")
+    #     cached_response = cached_result[0][0].page_content  # Extract the cached response
+    #     return cached_response
 
     # Step 2: Fetch the chat document to determine associated knowledge bases
     chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
@@ -185,12 +187,13 @@ async def call_llm(
     
     # Step 3: Retrieve relevant chunks using RAG
     collection_name = f"chat_{chat_id}"  # Collection tied to the chat
+    print("llm_service before retriving chunks")
     try:
         rag_results = retrieve_relevant_chunks(prompt, collection_name)
     except Exception as e:
         print(f"Error retrieving relevant chunks: {str(e)}")
         rag_results = []
-    
+    print("After retrieving chunks")
     # Use RAG results as context if available; otherwise, fallback to full knowledge base content
     context = "\n".join(rag_results) if rag_results else kb_content
     
@@ -210,23 +213,40 @@ async def call_llm(
     
     # Add the user's current prompt with the context
     messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
-    
+    print("now calling ollama for chat")
     # Step 5: Use non-streaming mode to get the full response at once
-    response = ollama.chat(
-        model=settings.MODEL_NAME,
-        stream=False,  # Disable streaming to get the full response
-        messages=messages,
-    )
-    
-    full_response = response['message']['content']
-    
+    # response = ollama.chat(
+        
+    #     model=settings.MODEL_NAME,
+    #     stream=False,  # Disable streaming to get the full response
+    #     messages=messages,
+    # )
+    payload = {
+        "model":settings.MODEL_NAME,
+        "stream":False,  # Disable streaming to get the full response
+        "messages":messages,
+    }
+    response = requests.post(f"{settings.OLLAMA_URL}/api/chat", json=payload)
+
+    # Step 3: Check if the request was successful
+    if response.status_code != 200:
+        raise Exception(f"Ollama API error: {response.status_code}, {response.text}")
+
+    # Step 4: Extract the full response content
+    response_data = response.json()
+    full_response = response_data.get("message", {}).get("content", "")
+
+    # Debugging output
+    print(f"Debug: Full LLM response: {full_response}")
+
+    # Step 5: Format the response to include newlines, paragraphs, and numbered lists  formatted_response = format_response(full_respo
     # Step 6: Format the response to include newlines, paragraphs, and numbered lists in Markdown
     formatted_response = format_response(full_response)
     
     # Step 7: Update semantic cache with the new response
-    vector_store = get_redis_store()
-    vector_store.add_documents([Document(page_content=prompt, metadata={"answer": formatted_response})])
-    print("Debug: Updated semantic cache with new response.")
+    # vector_store = get_redis_store()
+    # vector_store.add_documents([Document(page_content=prompt, metadata={"answer": formatted_response})])
+    # print("Debug: Updated semantic cache with new response.")
     
     # Step 8: Update session history if session_id is provided
     if session_id and session_id in sessions:

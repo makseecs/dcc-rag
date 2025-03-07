@@ -10,9 +10,10 @@ class Settings(BaseSettings):
     CHUNK_OVERLAP: int = 100
     MODEL_NAME: str = "llama3.1"
     LLM_URL_EMBEDDINGS: str = "http://192.168.1.149:11434/api/embeddings"
+    OLLAMA_URL: str = "http://192.168.1.149:11434"
     EMBEDDING_MODEL: str = "nomic-embed-text:latest"
     BATCH_SIZE: int = 50
-    REDIS_URL: str = "redis://192.168.1.149:6380"
+    REDIS_URL: str = "redis://localhost:6380"
     CHROMA_PATH: str = "./demo-rag-chroma"
 
     # MongoDB Configuration

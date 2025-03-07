@@ -49,6 +49,7 @@ async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
     Add a message to a specific chat, query the knowledge base for context, send it to the LLM,
     and save the LLM's response.
     """
+    print("calling llm")
     # Fetch the chat session to get the chat history
     chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
     if not chat:
@@ -63,6 +64,7 @@ async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
 
     # Query the knowledge base for relevant context
     collection_name = f"chat_{chat_id}"  # Collection name tied to the chat
+    print("calling llm for embedding")
     try:
         query_results = query_collection(prompt=content, collection_name=collection_name)
         relevant_chunks = query_results.get("results", [])  # Safely extract the results
@@ -80,6 +82,8 @@ async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
         augmented_prompt = content  # Fallback to just the user's question if no context is found
 
     # Send the message to the LLM and get the response
+
+    print("embeddings fetched: ",context)
     try:
         llm_response = await call_llm(
             prompt=augmented_prompt,  # Use the augmented prompt with context

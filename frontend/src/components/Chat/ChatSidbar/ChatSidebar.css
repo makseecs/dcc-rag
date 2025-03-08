@@ -1,0 +1,20 @@
+.chatSidebarContainer {
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  height: calc(100vh - 150px);
+  background-color: white;
+  border-right: 1px solid #e0e0e0;
+  justify-content: space-between;
+}
+.chatSidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.footerNote {
+  font-size: small;
+  font-weight: 100;
+  text-align: center;
+  color: #878787;
+}

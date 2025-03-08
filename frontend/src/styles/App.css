@@ -13,7 +13,6 @@ html, body, #root {
     padding: 16px 0;
     box-shadow: 2px 0 8px rgba(0, 0, 0, 0.15);
     position: fixed;
-    height: 100vh;
     width: 250px;
     overflow-y: auto;
     z-index: 1000;
@@ -79,7 +78,6 @@ html, body, #root {
   .content {
     margin-left: 250px; /* Match sider width */
     padding: 24px;
-    min-height: 100vh;
   }
   
   /* Chat window */

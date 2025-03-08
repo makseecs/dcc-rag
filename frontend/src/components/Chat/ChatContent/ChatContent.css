@@ -1,0 +1,29 @@
+.chatContentContainer {
+  display: flex;
+  padding: 0 1rem;
+  height: calc(100vh - 200px);
+}
+.chatContainer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  justify-content: space-between;
+}
+.chatWindow {
+  max-height: calc(-100px + 100vh);
+  min-height: calc(100% - 75px);
+  overflow-y: auto;
+  margin-bottom: 20px;
+}
+.documentContainer {
+  margin-bottom: 20px;
+  margin-left: 20px;
+  max-width: 300px;
+  background: white;
+  padding: 10px;
+  overflow-y: scroll;
+}
+.documentTitle {
+  font-weight: 700;
+  color: #353535;
+}

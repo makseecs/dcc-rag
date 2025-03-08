@@ -50,7 +50,7 @@ function App() {
   }
 
   return (
-    <Layout style={{ minHeight: "100vh" }}>
+    <Layout style={{overflow: "hidden"}}>
       {/* Header */}
       <Header style={{ display: "flex", alignItems: "center" }}>
         <div
@@ -94,9 +94,9 @@ function App() {
       </Header>
 
       {/* Main Content */}
-      <Content style={{ padding: "20px" }}>
-        <Row gutter={[16, 16]} justify="center">
-          <Col xs={24} sm={24} md={20} lg={18} xl={16}>
+      <Content>
+        <Row gutter={[16, 16]}>
+          <Col xs={24} sm={24} md={24} lg={24} xl={24}>
             <Routes>
               {/* Public Routes */}
               <Route path="/login" element={<Login />} />
@@ -127,11 +127,6 @@ function App() {
           </Col>
         </Row>
       </Content>
-
-      {/* Footer */}
-      <Footer style={{ textAlign: "center" }}>
-        Chat Application ©2025 Created by DCC Technologies
-      </Footer>
     </Layout>
   );
 }

@@ -33,6 +33,7 @@ const Signup = () => {
             padding: "20px",
             border: "1px solid #ccc",
             borderRadius: "8px",
+            background: "#fff",
         }}>
             <h2 style={{ textAlign: "center" }}>Sign Up</h2>
             <Form layout="vertical" onFinish={onFinish}>

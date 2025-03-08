@@ -4,6 +4,7 @@ import tempfile
 import uuid
 import re
 import requests
+import tiktoken
 import json
 from io import StringIO
 from typing import List, Optional, Tuple, Union
@@ -138,6 +139,22 @@ def query_collection(prompt: str, collection_name: str) -> dict:
     return {
         "results": response.get("documents", [[]])[0]  # Extract the list of documents
     }
+
+def count_tokens(text):
+    """
+    Estimates the number of tokens in a message for Llama 3.1.
+    
+    """
+    # Llama 3.1 uses a tokenizer similar to OpenAI's cl100k_base
+    encoder = tiktoken.get_encoding("cl100k_base")
+    
+    # Calculate tokens for the entire messages array structure
+    # First, convert to JSON string to account for the structure itself
+    messages_json = json.dumps(text)
+    total_tokens = len(encoder.encode(messages_json))
+    
+    return total_tokens
+
 # def query_semantic_cache(query: str) -> Optional[List[Tuple[Document, float]]]:
 #     vector_store = get_redis_store()
 #     results = vector_store.similarity_search_with_score(query, k=1)
@@ -199,7 +216,10 @@ async def call_llm(
     
     # Step 4: Prepare the messages for the LLM
     messages = [{"role": "system", "content": system_prompt}]
-    
+    tokens = count_tokens(messages)
+
+    print(f"tokens before = {tokens}")
+
     if chat_history:
         for msg in chat_history[-5:]:
             # Normalize the message to a ChatMessage object if it's a dictionary
@@ -213,6 +233,10 @@ async def call_llm(
     
     # Add the user's current prompt with the context
     messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
+
+    tokens = count_tokens(messages)
+    print(f"tokens after = {tokens}")
+
     print("now calling ollama for chat")
     # Step 5: Use non-streaming mode to get the full response at once
     # response = ollama.chat(

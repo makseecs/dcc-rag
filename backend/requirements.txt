@@ -12,6 +12,7 @@ sentence-transformers==3.3.1  # CrossEncoder Re-ranking
 pydantic-settings==2.5.2
 pydantic==2.9.2
 python-dotenv==1.0.1
+tiktoken
 motor
 bcrypt
 pyjwt

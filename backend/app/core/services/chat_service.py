@@ -31,6 +31,25 @@ async def get_user_chats(user_id: str) -> List[dict]:
     """
     chats = await db.chats.find({"user_id": user_id}).to_list(None)
     return [{"chat_id": str(chat["_id"]), "title": chat["title"], "created_at": chat["created_at"]} for chat in chats]
+async def clear_chat_history(chat_id: str, user_id: str) -> List[dict]:
+    """
+    Retrieve all chats for a specific user.
+    """
+     # Find the chat and ensure it belongs to the user
+    chat = await db.chats.find_one({"_id": ObjectId(chat_id), "user_id": user_id})
+    if not chat:
+        raise ValueError("Chat not found or you do not have permission to access it.")
+
+    # Clear the chat history
+    result = await db.chats.update_one(
+        {"_id": ObjectId(chat_id)},
+        {"$set": {"messages": []}}
+    )
+
+    if result.modified_count > 0:
+        return {"message": "Chat history cleared successfully"}
+    else:
+        raise ValueError("Failed To clear chat history")
 
 async def get_chat_history(chat_id: str, user_id: str) -> list:
     """

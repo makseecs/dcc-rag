@@ -215,11 +215,7 @@ async def call_llm(
     response = ollama.chat(
         model=settings.MODEL_NAME,
         stream=False,  # Disable streaming to get the full response
-        messages=messages,
-        max_tokens=settings.MAX_TOKENS,
-        temperature=settings.TEMPERATURE,
-        top_p=settings.TOP_P,
-        top_k=settings.TOP_K,
+        messages=messages
     )
     
     full_response = response['message']['content']

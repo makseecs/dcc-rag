@@ -7,7 +7,8 @@ from app.core.services.chat_service import (
     create_knowledge_base,
     get_user_knowledge_bases,
     delete_user_chats,
-    get_chat_history
+    get_chat_history,
+    clear_chat_history
 )
 from app.core.models import ChatMessage
 from app.core.services.auth_service import verify_token
@@ -126,7 +127,30 @@ async def create_new_knowledge_base(name: str, content: str, authorization: str 
     
     return await create_knowledge_base(user_id=user_id, name=name, content=content)
 
-
+@router.delete("/clear-chat-history/{chat_id}", response_model=dict)
+async def clear_chat(chat_id: str, authorization: str = Header(None)):
+    """
+    Clear the chat history for a specific chat.
+    """
+    # Validate Authorization header
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing Authorization header"
+        )
+    
+    # Extract and verify the token
+    token = authorization.split(" ")[1]
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token"
+        )
+    
+    # Call the service layer to clear the chat history
+    return await clear_chat_history(chat_id=chat_id, user_id=user_id)
+   
 @router.get("/knowledge-bases", response_model=list)
 async def get_knowledge_bases(authorization: str = Header(None)):
     """

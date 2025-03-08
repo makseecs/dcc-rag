@@ -94,9 +94,9 @@ function App() {
       </Header>
 
       {/* Main Content */}
-      <Content style={{ padding: "20px" }}>
-        <Row gutter={[16, 16]} justify="center">
-          <Col xs={24} sm={24} md={20} lg={18} xl={16}>
+      <Content>
+        <Row gutter={[16, 16]}>
+          <Col xs={24} sm={24} md={24} lg={24} xl={20}>
             <Routes>
               {/* Public Routes */}
               <Route path="/login" element={<Login />} />

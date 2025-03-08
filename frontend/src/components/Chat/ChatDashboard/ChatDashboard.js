@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import {
   Layout,
   List,
@@ -8,19 +8,21 @@ import {
   Typography,
   Row,
   Col,
-  Card,
   Popconfirm,
   message,
   Form,
   Modal,
   Upload,
+  Card,
 } from "antd";
-import { DeleteOutlined, PaperClipOutlined } from "@ant-design/icons";
+import {
+  DeleteOutlined,
+  PaperClipOutlined,
+} from "@ant-design/icons";
 import chatApi from "../../../services/chatService";
 import { useAuth } from "../../../contexts/AuthContext/AuthContext";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import documentApi from "../../../services/documentService";
-import axios from "axios";
 
 const { Text } = Typography;
 const { Sider, Content } = Layout;
@@ -37,10 +39,20 @@ const ChatDashboard = () => {
   const [newChatName, setNewChatName] = useState("");
   const [documents, setDocuments] = useState([]);
 
+  // Ref for the chat history container
+  const chatContainerRef = useRef(null);
+
   // Fetch all chats for the user
   useEffect(() => {
     fetchChats();
   }, []);
+
+  // Scroll to the bottom of the chat when chatHistory updates
+  useEffect(() => {
+    if (chatContainerRef.current) {
+      chatContainerRef.current.scrollTop = chatContainerRef.current.scrollHeight;
+    }
+  }, [chatHistory]);
 
   // Fetch documents for the selected chat
   useEffect(() => {
@@ -55,10 +67,7 @@ const ChatDashboard = () => {
       const response = await chatApi.fetchChats(token);
       setChats(response.data);
     } catch (error) {
-      console.error(
-        "Failed to fetch chats:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to fetch chats:", error.response?.data || error.message);
     }
   };
 
@@ -68,10 +77,7 @@ const ChatDashboard = () => {
       const response = await chatApi.fetchChatHistory(token, chatId);
       setChatHistory(response.data || []);
     } catch (error) {
-      console.error(
-        "Failed to fetch chat history:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to fetch chat history:", error.response?.data || error.message);
     }
   };
 
@@ -81,10 +87,7 @@ const ChatDashboard = () => {
       const response = await documentApi.fetchDocumentsForChat(token, chatId);
       setDocuments(response.data);
     } catch (error) {
-      console.error(
-        "Failed to fetch documents for chat:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to fetch documents for chat:", error.response?.data || error.message);
       message.error("Failed to fetch documents.");
     }
   };
@@ -122,10 +125,7 @@ const ChatDashboard = () => {
       ]);
       setMessageInput("");
     } catch (error) {
-      console.error(
-        "Failed to send message:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to send message:", error.response?.data || error.message);
       message.error("Failed to send message.");
     } finally {
       setLoading(false);
@@ -163,10 +163,7 @@ const ChatDashboard = () => {
       setNewChatName("");
       message.success("New chat created successfully!");
     } catch (error) {
-      console.error(
-        "Failed to create new chat:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to create new chat:", error.response?.data || error.message);
       message.error("Failed to create new chat.");
     }
   };
@@ -185,10 +182,7 @@ const ChatDashboard = () => {
       }
       message.success("Chat deleted successfully!");
     } catch (error) {
-      console.error(
-        "Failed to delete chat:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to delete chat:", error.response?.data || error.message);
       message.error("Failed to delete chat.");
     }
   };
@@ -212,10 +206,7 @@ const ChatDashboard = () => {
       fetchDocumentsForChat(selectedChat.chat_id);
     } catch (error) {
       setDocLoading(false);
-      console.error(
-        "Failed to upload document:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to upload document:", error.response?.data || error.message);
       message.error("Failed to upload document.");
     }
   };
@@ -235,19 +226,8 @@ const ChatDashboard = () => {
   return (
     <Layout style={{ height: "100vh", backgroundColor: "#f5f5f5" }}>
       {/* Sidebar */}
-      <Sider
-        width={300}
-        style={{ background: "#fff", borderRight: "1px solid #ddd" }}
-      >
-        <div
-          style={{
-            padding: "20px",
-            fontWeight: "bold",
-            borderBottom: "1px solid #ddd",
-          }}
-        >
-          Your Chats
-        </div>
+      <Sider width={300} style={{ background: "#fff", borderRight: "1px solid #ddd" }}>
+        <div style={{ padding: "20px", fontWeight: "bold", borderBottom: "1px solid #ddd" }}>Your Chats</div>
         <List
           dataSource={chats}
           renderItem={(chat) => (
@@ -264,11 +244,8 @@ const ChatDashboard = () => {
               style={{
                 cursor: "pointer",
                 padding: "10px",
-                borderRadius: "8px",
                 backgroundColor:
-                  selectedChat?.chat_id === chat.chat_id
-                    ? "#d1e7fd"
-                    : "transparent",
+                  selectedChat?.chat_id === chat.chat_id ? "#d1e7fd" : "transparent",
                 transition: "background-color 0.3s",
                 position: "relative",
               }}
@@ -304,13 +281,7 @@ const ChatDashboard = () => {
       <Content style={{ padding: "20px", overflowY: "auto" }}>
         {selectedChat ? (
           <>
-            <div
-              style={{
-                fontWeight: "bold",
-                marginBottom: "20px",
-                fontSize: "1.5rem",
-              }}
-            >
+            <div style={{ fontWeight: "bold", marginBottom: "20px", fontSize: "1.5rem" }}>
               Chat: {selectedChat.title}
             </div>
 
@@ -354,6 +325,7 @@ const ChatDashboard = () => {
 
             {/* Chat History */}
             <Card
+              ref={chatContainerRef} // Attach the ref here
               style={{
                 maxHeight: "400px",
                 overflowY: "auto",
@@ -369,11 +341,10 @@ const ChatDashboard = () => {
                     flexDirection: msg.role === "user" ? "row-reverse" : "row",
                   }}
                 >
-                  {/* Message Bubble */}
                   <div
                     style={{
                       backgroundColor:
-                        msg.role === "user" ? "#d1e7fd" : "#f5f5f5", // Light blue for user, light grey for assistant
+                        msg.role === "user" ? "#d1e7fd" : "#f5f5f5",
                       padding: "10px 15px",
                       borderRadius: "16px",
                       maxWidth: "80%",
@@ -381,9 +352,7 @@ const ChatDashboard = () => {
                       wordBreak: "break-word",
                     }}
                   >
-                    <strong>
-                      {msg.role === "user" ? "You:" : "Assistant:"}
-                    </strong>{" "}
+                    <strong>{msg.role === "user" ? "You:" : "Assistant:"}</strong> {" "}
                     <MarkdownViewer content={msg.content} />
                   </div>
                 </div>
@@ -391,20 +360,12 @@ const ChatDashboard = () => {
             </Card>
 
             {/* Message Input */}
-            <form
-              onSubmit={handleMessageSubmit}
-              style={{ display: "flex", gap: "10px" }}
-            >
+            <form onSubmit={handleMessageSubmit} style={{ display: "flex", gap: "10px" }}>
               <Input
                 value={messageInput}
                 onChange={(e) => setMessageInput(e.target.value)}
                 placeholder="Type your message here..."
-                style={{
-                  flex: 1,
-                  padding: "10px",
-                  borderRadius: "4px",
-                  border: "1px solid #ddd",
-                }}
+                style={{ flex: 1, padding: "10px", borderRadius: "4px", border: "1px solid #ddd" }}
               />
               <Upload
                 beforeUpload={(file) => {

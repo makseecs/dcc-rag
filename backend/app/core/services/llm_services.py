@@ -163,11 +163,11 @@ async def call_llm(
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
     """
     # Step 1: Check semantic cache for a similar query
-    cached_result = query_semantic_cache(prompt)
-    if cached_result:
-        print("Debug: Using cached response.")
-        cached_response = cached_result[0][0].page_content  # Extract the cached response
-        return cached_response
+    # cached_result = query_semantic_cache(prompt)
+    # if cached_result:
+    #     print("Debug: Using cached response.")
+    #     cached_response = cached_result[0][0].page_content  # Extract the cached response
+    #     return cached_response
 
     # Step 2: Fetch the chat document to determine associated knowledge bases
     chat = await db.chats.find_one({"_id": ObjectId(chat_id)})

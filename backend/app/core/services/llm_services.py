@@ -132,7 +132,7 @@ def query_collection(prompt: str, collection_name: str) -> dict:
     Query the vector database for relevant chunks of information.
     """
     collection = get_vector_collection(collection_name)
-    response = collection.query(query_texts=[prompt], n_results=10)
+    response = collection.query(query_texts=[prompt], n_results=settings.TOP_N_RESULTS)
     return {
         "results": response.get("documents", [[]])[0]  # Extract the list of documents
     }
@@ -216,6 +216,10 @@ async def call_llm(
         model=settings.MODEL_NAME,
         stream=False,  # Disable streaming to get the full response
         messages=messages,
+        max_tokens=settings.MAX_TOKENS,
+        temperature=settings.TEMPERATURE,
+        top_p=settings.TOP_P,
+        top_k=settings.TOP_K,
     )
     
     full_response = response['message']['content']
@@ -247,7 +251,7 @@ def retrieve_relevant_chunks(prompt: str, collection_name: str) -> List[str]:
         collection = get_vector_collection(collection_name)
         
         # Query the collection for relevant chunks
-        results = collection.query(query_texts=[prompt], n_results=5)
+        results = collection.query(query_texts=[prompt], n_results=settings.TOP_N_RESULTS)
         relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
         
         return relevant_chunks

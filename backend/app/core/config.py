@@ -8,6 +8,11 @@ load_dotenv()
 class Settings(BaseSettings):
     CHUNK_SIZE: int = 400
     CHUNK_OVERLAP: int = 100
+    TOP_N_RESULTS: int = 10
+    MAX_TOKENS: int = 8192
+    TEMPERATURE: float = 0.7
+    TOP_P: float = 0.9
+    TOP_K: int = 0
     MODEL_NAME: str = "llama3.1"
     LLM_URL_EMBEDDINGS: str = "http://192.168.1.149:11434/api/embeddings"
     EMBEDDING_MODEL: str = "nomic-embed-text:latest"

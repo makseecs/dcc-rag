@@ -40,6 +40,11 @@ class User(BaseModel):
     password_hash: str
     created_at: datetime = datetime.utcnow()
 
+class UserChatSettings(BaseModel):
+    user_id: str
+    settings: SettingsUpdate
+    created_at: datetime = datetime.utcnow()
+    updated_at: datetime = datetime.utcnow()
 
 class Chat(BaseModel):
     user_id: str

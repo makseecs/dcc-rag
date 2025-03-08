@@ -44,6 +44,7 @@ const Login = () => {
         padding: "20px",
         border: "1px solid #ccc",
         borderRadius: "8px",
+        background: "#fff",
       }}
     >
       <h2 style={{ textAlign: "center" }}>Login</h2>

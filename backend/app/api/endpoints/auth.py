@@ -46,7 +46,7 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends()):
         )
 
     # Generate JWT token
-    access_token_expires = timedelta(minutes=30)
+    access_token_expires = timedelta(minutes=3000)
     access_token = create_access_token(
         data={"sub": user["user_id"]}, expires_delta=access_token_expires
     )

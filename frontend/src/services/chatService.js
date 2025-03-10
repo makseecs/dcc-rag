@@ -27,6 +27,11 @@ export const chatApi = {
       headers: { Authorization: `Bearer ${token}` },
     });
   },
+  clearChatHistory: (token, chatId) => {
+    return apiUrl.delete(`/chat/clear-chat-history/${chatId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
   addMessage: (token, chatId, message) => {
     return apiUrl.post(
       `/chat/chats/${chatId}/messages`,

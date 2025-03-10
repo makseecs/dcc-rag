@@ -2,12 +2,14 @@
   display: flex;
   padding: 0 1rem;
   height: calc(100vh - 200px);
+  position: relative;
 }
 .chatContainer {
   display: flex;
   flex-direction: column;
   gap: 10px;
   justify-content: space-between;
+  min-width: 70%;
 }
 .chatWindow {
   max-height: calc(-100px + 100vh);
@@ -26,4 +28,14 @@
 .documentTitle {
   font-weight: 700;
   color: #353535;
+}
+.chatHeaderContainer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 70%;
+}
+.clearChatHistoryButton {
+  margin-bottom: 20px;
+  color: #ff6d6d;
 }

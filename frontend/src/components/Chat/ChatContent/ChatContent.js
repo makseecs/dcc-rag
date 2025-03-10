@@ -132,118 +132,156 @@ const ChatContent = ({ chat }) => {
     }
   };
 
+  // Clear chat history
+  const handleClearChatHistory = async () => {
+    try {
+      const token = localStorage.getItem("token");
+      await chatApi.clearChatHistory(token, chat.chat_id); // Call backend API
+      setChatHistory([]); // Clear local state
+      message.success("Chat history cleared successfully!");
+    } catch (error) {
+      console.error(
+        "Failed to clear chat history:",
+        error.response?.data || error.message
+      );
+      message.error("Failed to clear chat history.");
+    }
+  };
+
   return (
     <>
-      <div
-        style={{ fontWeight: "bold", marginBottom: "20px", fontSize: "1.5rem" }}
-      >
-        Chat: {chat.title}
-      </div>
-      <div className="chatContentContainer">
-        <div className="chatContainer">
-          <Card
-            ref={chatContainerRef}
-            className="chatWindow"
-          >
-            {chatHistory.map((msg, index) => (
-              <div
-                key={index}
-                style={{
-                  marginBottom: "15px",
-                  display: "flex",
-                  flexDirection: msg.role === "user" ? "row-reverse" : "row",
-                }}
-              >
-                <div
-                  style={{
-                    backgroundColor:
-                      msg.role === "user" ? "#d1e7fd" : "#f5f5f5",
-                    padding: "10px 15px",
-                    borderRadius: "16px",
-                    maxWidth: "80%",
-                    boxShadow: "0 2px 4px rgba(0, 0, 0, 0.1)",
-                    wordBreak: "break-word",
-                  }}
-                >
-                  <strong>{msg.role === "user" ? "You:" : "Assistant:"}</strong>{" "}
-                  <MarkdownViewer content={msg.content} />
-                </div>
-              </div>
-            ))}
-          </Card>
-
-          {/* Message Input */}
-          <form
-            onSubmit={handleMessageSubmit}
-            style={{ display: "flex", gap: "10px", alignItems: "center" }}
-          >
-            <Input
-              value={messageInput}
-              onChange={(e) => setMessageInput(e.target.value)}
-              placeholder="Type your message here..."
-              style={{
-                flex: 1,
-                padding: "10px",
-                borderRadius: "4px",
-                border: "1px solid #ddd",
-              }}
-            />
-            <Upload
-              beforeUpload={(file) => {
-                handleFileUpload(file);
-                return false; // Prevent default upload behavior
-              }}
-              showUploadList={false}
-            >
-              <Button icon={<PaperClipOutlined />} loading={docLoading}>
-                Attach
-              </Button>
-            </Upload>
-            <Button type="primary" htmlType="submit" loading={loading}>
-              Send
-            </Button>
-          </form>
+      <div className="chatHeaderContainer">
+        <div
+          style={{
+            fontWeight: "bold",
+            marginBottom: "20px",
+            fontSize: "1.5rem",
+          }}
+        >
+          Chat: {chat.title}
         </div>
-
-        {/* Uploaded Documents Section */}
-        {documents.length > 0 ? (
-          <div className="documentContainer">
-            <List
-              header={<div className="documentTitle">Uploaded Documents</div>}
-              dataSource={documents}
-              renderItem={(doc) => (
-                <List.Item>
-                  {doc.name} ({doc.file_name})
-                  <Popconfirm
-                    title="Are you sure to remove this document?"
-                    onConfirm={async () => {
-                      try {
-                        const token = localStorage.getItem("token");
-                        await documentApi.removeKnowledgeBaseFromChat(
-                          token,
-                          doc.kb_id,
-                          chat.chat_id
-                        );
-                        message.success("Document removed successfully.");
-                        fetchDocumentsForChat(chat.chat_id);
-                      } catch (error) {
-                        message.error("Failed to remove document.");
-                      }
-                    }}
-                    okText="Yes"
-                    cancelText="No"
-                  >
-                    <Button type="link">Remove</Button>
-                  </Popconfirm>
-                </List.Item>
-              )}
-            />
-          </div>
-        ) : (
-          null
-        )}
+        {/* Clear Chat History Button */}
+        <Button
+          className="clearChatHistoryButton"
+          type="default"
+          onClick={handleClearChatHistory}
+        >
+          Clear Chat History
+        </Button>
       </div>
-      {/* Chat History */}
+
+      <div className="chatContentContainer">
+  <div className="chatContainer">
+    <Card ref={chatContainerRef} className="chatWindow">
+      {/* Conditional Rendering for Empty Chat History */}
+      {chatHistory.length === 0 ? (
+        <div
+          style={{
+            textAlign: "center",
+            padding: "20px",
+            color: "#888",
+            fontStyle: "italic",
+          }}
+        >
+          No messages yet! Start chatting by typing a message below. 😊
+        </div>
+      ) : (
+        chatHistory.map((msg, index) => (
+          <div
+            key={index}
+            style={{
+              marginBottom: "15px",
+              display: "flex",
+              flexDirection: msg.role === "user" ? "row-reverse" : "row",
+            }}
+          >
+            <div
+              style={{
+                backgroundColor: msg.role === "user" ? "#d1e7fd" : "#f5f5f5",
+                padding: "10px 15px",
+                borderRadius: "16px",
+                maxWidth: "80%",
+                boxShadow: "0 2px 4px rgba(0, 0, 0, 0.1)",
+                wordBreak: "break-word",
+              }}
+            >
+              <strong>{msg.role === "user" ? "You:" : "Assistant:"}</strong>{" "}
+              <MarkdownViewer content={msg.content} />
+            </div>
+          </div>
+        ))
+      )}
+    </Card>
+
+    {/* Message Input */}
+    <form
+      onSubmit={handleMessageSubmit}
+      style={{ display: "flex", gap: "10px", alignItems: "center" }}
+    >
+      <Input
+        value={messageInput}
+        onChange={(e) => setMessageInput(e.target.value)}
+        placeholder="Type your message here..."
+        style={{
+          flex: 1,
+          padding: "10px",
+          borderRadius: "4px",
+          border: "1px solid #ddd",
+        }}
+      />
+      <Upload
+        beforeUpload={(file) => {
+          handleFileUpload(file);
+          return false; // Prevent default upload behavior
+        }}
+        showUploadList={false}
+      >
+        <Button icon={<PaperClipOutlined />} loading={docLoading}>
+          Attach
+        </Button>
+      </Upload>
+      <Button type="primary" htmlType="submit" loading={loading}>
+        Send
+      </Button>
+    </form>
+  </div>
+
+  {/* Uploaded Documents Section */}
+  {documents.length > 0 ? (
+    <div className="documentContainer">
+      <List
+        header={<div className="documentTitle">Uploaded Documents</div>}
+        dataSource={documents}
+        renderItem={(doc) => (
+          <List.Item>
+            {doc.name} ({doc.file_name})
+            <Popconfirm
+              title="Are you sure to remove this document?"
+              onConfirm={async () => {
+                try {
+                  const token = localStorage.getItem("token");
+                  await documentApi.removeKnowledgeBaseFromChat(
+                    token,
+                    doc.kb_id,
+                    chat.chat_id
+                  );
+                  message.success("Document removed successfully.");
+                  fetchDocumentsForChat(chat.chat_id);
+                } catch (error) {
+                  message.error("Failed to remove document.");
+                }
+              }}
+              okText="Yes"
+              cancelText="No"
+            >
+              <Button type="link">Remove</Button>
+            </Popconfirm>
+          </List.Item>
+        )}
+      />
+    </div>
+  ) : null}
+</div>
     </>
   );
 };

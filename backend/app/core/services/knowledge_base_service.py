@@ -5,7 +5,7 @@ from typing import List
 
 from app.core.models import KnowledgeBase
 from app.core.config import db, settings
-from app.core.services.llm_services import call_llm
+from app.core.services.llm_services import call_llm, get_user_chat_settings
 
 from langchain_community.document_loaders import PyMuPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -168,15 +168,16 @@ def embed_and_store_chunks(splits: List[Document], collection_name: str):
     collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
 
 
-def retrieve_relevant_chunks(prompt: str, collection_name: str) -> List[str]:
+async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_id: str) -> List[str]:
     """
     Retrieve relevant chunks from the vector database based on the user's prompt.
     """
     # Get the vector collection
     collection = get_vector_collection(collection_name)
-
+    # Fetch user-specific settings
+    user_settings = await get_user_chat_settings(user_id)
     # Query the collection for relevant chunks
-    results = collection.query(query_texts=[prompt], n_results=5)
+    results = collection.query(query_texts=[prompt], n_result=user_settings.get("TOP_N",5))
     relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
     return relevant_chunks
 
@@ -194,14 +195,14 @@ def get_vector_collection(collection_name: str):
     )
 
 
-async def generate_response_with_rag(chat_id: str, prompt: str) -> str:
+async def generate_response_with_rag(chat_id: str, prompt: str, user_id: str) -> str:
     """
     Generate a response using RAG (Retrieval-Augmented Generation).
     """
     collection_name = f"chat_{chat_id}"  # Collection tied to the chat
 
     # Step 1: Retrieve relevant chunks from the vector database
-    relevant_chunks = retrieve_relevant_chunks(prompt, collection_name)
+    relevant_chunks = await (prompt, collection_name, user_id)
 
     if not relevant_chunks:
         return "I cannot find this in my knowledge base."

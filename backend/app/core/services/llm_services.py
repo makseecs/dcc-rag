@@ -214,14 +214,15 @@ async def call_llm(
     # Use RAG results as context if available; otherwise, fallback to full knowledge base content
     context = "\n".join(rag_results) if rag_results else kb_content
     
+    #print(f"Context = {context}")
     # Step 4: Prepare the messages for the LLM
     messages = [{"role": "system", "content": system_prompt}]
-    tokens = count_tokens(messages)
+    #tokens = count_tokens(messages)
 
-    print(f"tokens before = {tokens}")
+    #print(f"tokens before = {tokens}")
 
     if chat_history:
-        for msg in chat_history[-5:]:
+        for msg in reversed(chat_history):
             # Normalize the message to a ChatMessage object if it's a dictionary
             if isinstance(msg, dict):
                 msg = ChatMessage(
@@ -229,8 +230,14 @@ async def call_llm(
                     content=msg.get("content"),
                     timestamp=msg.get("timestamp", datetime.now())
                 )
-            messages.append({"role": msg.role, "content": msg.content})
-    
+            messages.insert(0, {"role": msg.role, "content": msg.content})
+            chat_tokens = count_tokens(messages)
+            print(chat_tokens)
+            if(chat_tokens > 3000):
+                print("Tokens Exceeded")
+                messages.pop(0)
+                break
+
     # Add the user's current prompt with the context
     messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
 
@@ -261,7 +268,7 @@ async def call_llm(
     full_response = response_data.get("message", {}).get("content", "")
 
     # Debugging output
-    print(f"Debug: Full LLM response: {full_response}")
+    #print(f"Debug: Full LLM response: {full_response}")
 
     # Step 5: Format the response to include newlines, paragraphs, and numbered lists  formatted_response = format_response(full_respo
     # Step 6: Format the response to include newlines, paragraphs, and numbered lists in Markdown

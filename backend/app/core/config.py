@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6380"
     CHROMA_PATH: str = "./demo-rag-chroma"
     HISTORY_SIZE: int = 5
+    TOKENS_LIMIT: int = 10000
 
     # MongoDB Configuration
     MONGO_URI: str = os.getenv("MONGO_URI", "mongodb://localhost:27017")

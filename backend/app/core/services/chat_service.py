@@ -3,6 +3,7 @@ from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
 from app.core.config import db
 from app.core.services.llm_services import call_llm, query_collection
+from app.core.config import settings
 from bson import ObjectId
 
 
@@ -63,7 +64,7 @@ async def get_chat_history(chat_id: str, user_id: str) -> list:
     # Return the messages field (chat history)
     return chat.get("messages", [])
 
-async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
+async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: str) -> dict:
     """
     Add a message to a specific chat, query the knowledge base for context, send it to the LLM,
     and save the LLM's response.
@@ -83,7 +84,7 @@ async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
     # Query the knowledge base for relevant context
     collection_name = f"chat_{chat_id}"  # Collection name tied to the chat
     try:
-        query_results = query_collection(prompt=content, collection_name=collection_name)
+        query_results = await query_collection(prompt=content, collection_name=collection_name, user_id=user_id)
         relevant_chunks = query_results.get("results", [])  # Safely extract the results
     except Exception as e:
         print(f"Error querying knowledge base: {str(e)}")
@@ -127,6 +128,7 @@ async def add_message_to_chat(chat_id: str, role: str, content: str) -> dict:
         raise ValueError("Failed to update chat messages")
 
     return {"message": "Message added successfully", "response": llm_response}
+
 
 # Knowledge Base Management Services
 async def create_knowledge_base(user_id: str, name: str, content: str) -> dict:

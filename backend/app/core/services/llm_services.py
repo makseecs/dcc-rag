@@ -87,7 +87,7 @@ def create_cached_contents(file_content: bytes) -> List[Document]:
     vector_store.add_documents(docs)
     return docs
 
-def process_document(file_content: bytes) -> List[Document]:
+async def process_document(file_content: bytes, user_id: str) -> List[Document]:
     with tempfile.NamedTemporaryFile("wb", suffix=".pdf", delete=False) as temp_file:
         temp_file.write(file_content)
         temp_file_path = temp_file.name
@@ -96,7 +96,9 @@ def process_document(file_content: bytes) -> List[Document]:
         docs = loader.load()
         if not docs:
             raise ValueError("No content extracted from PDF.")
-        text_splitter = RecursiveCharacterTextSplitter(chunk_size=settings.CHUNK_SIZE, chunk_overlap=settings.CHUNK_OVERLAP, separators=["\n\n", "\n", ".", "?", "!", " ", ""])
+        # Fetch user-specific settings
+        user_settings = await get_user_chat_settings(user_id)
+        text_splitter = RecursiveCharacterTextSplitter(chunk_size=user_settings.get("CHUNK_SIZE", 500), chunk_overlap=user_settings.get("CHUNK_OVERLAP", 100), separators=["\n\n", "\n", ".", "?", "!", " ", ""])
         return text_splitter.split_documents(docs)
     finally:
         os.unlink(temp_file_path)
@@ -127,12 +129,14 @@ def add_to_vector_collection(splits: List[Document], collection_name: str, file_
     # Upsert into ChromaDB
     collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
 
-def query_collection(prompt: str, collection_name: str) -> dict:
+async def query_collection(prompt: str, collection_name: str, user_id: str) -> dict:
     """
     Query the vector database for relevant chunks of information.
     """
     collection = get_vector_collection(collection_name)
-    response = collection.query(query_texts=[prompt], n_results=settings.TOP_N_RESULTS)
+    # Fetch user-specific settings
+    user_settings = await get_user_chat_settings(user_id)
+    response = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5))
     return {
         "results": response.get("documents", [[]])[0]  # Extract the list of documents
     }
@@ -186,7 +190,7 @@ async def call_llm(
     # Step 3: Retrieve relevant chunks using RAG
     collection_name = f"chat_{chat_id}"  # Collection tied to the chat
     try:
-        rag_results = retrieve_relevant_chunks(prompt, collection_name)
+        rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_id=chat["user_id"])
     except Exception as e:
         print(f"Error retrieving relevant chunks: {str(e)}")
         rag_results = []
@@ -238,16 +242,17 @@ async def call_llm(
     return formatted_response
 
 
-def retrieve_relevant_chunks(prompt: str, collection_name: str) -> List[str]:
+async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_id: str) -> List[str]:
     """
     Retrieve relevant chunks from the vector database based on the user's prompt.
     """
     try:
         # Get the vector collection
         collection = get_vector_collection(collection_name)
-        
+        # Fetch user-specific settings
+        user_settings = await get_user_chat_settings(user_id)
         # Query the collection for relevant chunks
-        results = collection.query(query_texts=[prompt], n_results=settings.TOP_N_RESULTS)
+        results = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5))
         relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
         
         return relevant_chunks
@@ -409,3 +414,25 @@ async def update_knowledge_base(kb_id: str, content: str) -> dict:
     if result.modified_count == 0:
         raise ValueError("Knowledge base not found or not updated")
     return {"message": "Knowledge base updated successfully"}        
+
+async def get_user_chat_settings(user_id: str) -> dict:
+    """
+    Fetch the user's chat settings from the database.
+    If no settings exist, return default values.
+    """
+    # Default settings
+    default_settings = {
+        "TEMPERATURE": settings.TEMPERATURE,
+        "TOP_N": settings.TOP_N_RESULTS,
+        "TOP_P": settings.TOP_P,
+        "TOP_K": settings.TOP_K,
+        "MAX_TOKENS": settings.MAX_TOKENS,
+        "CHUNK_SIZE": settings.CHUNK_SIZE,
+        "CHUNK_OVERLAP": settings.CHUNK_OVERLAP,
+    }
+
+    # Fetch the user's settings from the database
+    user_settings_doc = await db.userChatSettings.find_one({"user_id": user_id})
+    if user_settings_doc:
+        return user_settings_doc.get("settings", default_settings)
+    return default_settings

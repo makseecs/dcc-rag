@@ -107,7 +107,7 @@ async def add_message(chat_id: str, request: AddMessageRequest, authorization: s
     
     try:
         # Add the message to the chat and get the LLM's response
-        response = await add_message_to_chat(chat_id=chat_id, role=request.role, content=request.content)
+        response = await add_message_to_chat(chat_id=chat_id, role=request.role, content=request.content, user_id=user_id)
         return response
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

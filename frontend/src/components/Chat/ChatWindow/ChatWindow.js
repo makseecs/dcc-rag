@@ -149,7 +149,7 @@ function ChatWindow({ chatId }) {
             type="primary"
             onClick={sendMessage}
             size="middle"
-            className="send-button"
+            className="primary-btn"
             disabled={isLoading}
           >
             Send

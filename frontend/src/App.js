@@ -19,7 +19,7 @@ import Login from "./components/Auth/Login/Login";
 import Signup from "./components/Auth/Signup/Signup";
 import ChatDashboard from "./components/Chat/ChatDashboard/ChatDashboard";
 import ProtectedRoute from "./routes/ProtectedRoutes";
-
+import './styles/App.css';
 const { Header, Content, Footer } = Layout;
 
 function App() {

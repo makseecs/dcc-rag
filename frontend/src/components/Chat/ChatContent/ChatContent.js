@@ -5,32 +5,40 @@ import {
   Button,
   Upload,
   List,
+  Select,
   Popconfirm,
-  Typography,
   message,
 } from "antd";
-import { PaperClipOutlined } from "@ant-design/icons";
+import { PaperClipOutlined, DeleteOutlined } from "@ant-design/icons";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import chatApi from "../../../services/chatService";
 import documentApi from "../../../services/documentService";
 
 import "./ChatContent.css";
+import api from "../../../services/api";
 
-const { Text } = Typography;
-
+const { Option } = Select;
 const ChatContent = ({ chat }) => {
   const [messageInput, setMessageInput] = useState("");
   const [chatHistory, setChatHistory] = useState([]);
+  const [isRTL, setIsRTL] = useState([]);
+  const [llmModels, setLlmModels] = useState([]);
+  const [selectedModel, setSelectedModel] = useState("llama3.1");
   const [loading, setLoading] = useState(false);
   const [docLoading, setDocLoading] = useState(false);
   const [documents, setDocuments] = useState([]);
   const chatContainerRef = useRef(null);
-
+  const [llmModel, setLlmModel] = useState("llama3.1");
   // Fetch chat history and documents
   useEffect(() => {
     fetchChatHistory(chat.chat_id);
     fetchDocumentsForChat(chat.chat_id);
-  }, [chat]);
+    fetchLlmModels();
+  }, [chat?.chat_id]);
+
+  useEffect(() => {
+    setLlmModel(selectedModel);
+  }, [selectedModel]);
 
   // Scroll to the bottom when chatHistory updates
   useEffect(() => {
@@ -44,7 +52,25 @@ const ChatContent = ({ chat }) => {
     try {
       const token = localStorage.getItem("token");
       const response = await chatApi.fetchChatHistory(token, chatId);
-      setChatHistory(response.data || []);
+
+      // Update chat history and selected model
+      setChatHistory(response.data.messages || []);
+      setSelectedModel(response.data.llm_model_name || "llama3.1"); // Default to "llama3.1" if no model is provided
+      setIsRTL(response.data.language === "ar" ? true : false);
+
+      // Debugging: Log the fetched model name
+    } catch (error) {
+      console.error(
+        "Failed to fetch chat history:",
+        error.response?.data || error.message
+      );
+    }
+  };
+  const fetchLlmModels = async (chatId) => {
+    try {
+      const token = localStorage.getItem("token");
+      const response = await api.fetchLlmModels(token);
+      setLlmModels(response.data?.models || []);
     } catch (error) {
       console.error(
         "Failed to fetch chat history:",
@@ -80,6 +106,7 @@ const ChatContent = ({ chat }) => {
         role: "user",
         content: messageInput,
       });
+      console.log(response);
       setChatHistory((prevHistory) => [
         ...prevHistory,
         {
@@ -136,7 +163,7 @@ const ChatContent = ({ chat }) => {
   const handleClearChatHistory = async () => {
     try {
       const token = localStorage.getItem("token");
-      await chatApi.clearChatHistory(token, chat.chat_id); // Call backend API
+      await chatApi.clearChatHistory(token, chat.chat_id);
       setChatHistory([]); // Clear local state
       message.success("Chat history cleared successfully!");
     } catch (error) {
@@ -147,7 +174,20 @@ const ChatContent = ({ chat }) => {
       message.error("Failed to clear chat history.");
     }
   };
-
+  const handleModelChange = async (value) => {
+    setSelectedModel(value);
+    try {
+      const token = localStorage.getItem("token");
+      await api.saveLlmModel(token, chat.chat_id, value);
+      message.success(`Model changed to ${value} successfully!`);
+    } catch (error) {
+      console.error(
+        "Failed to clear chat history:",
+        error.response?.data || error.message
+      );
+      message.error("Failed to clear chat history.");
+    }
+  };
   return (
     <>
       <div className="chatHeaderContainer">
@@ -171,117 +211,156 @@ const ChatContent = ({ chat }) => {
       </div>
 
       <div className="chatContentContainer">
-  <div className="chatContainer">
-    <Card ref={chatContainerRef} className="chatWindow">
-      {/* Conditional Rendering for Empty Chat History */}
-      {chatHistory.length === 0 ? (
-        <div
-          style={{
-            textAlign: "center",
-            padding: "20px",
-            color: "#888",
-            fontStyle: "italic",
-          }}
-        >
-          No messages yet! Start chatting by typing a message below. 😊
-        </div>
-      ) : (
-        chatHistory.map((msg, index) => (
-          <div
-            key={index}
-            style={{
-              marginBottom: "15px",
-              display: "flex",
-              flexDirection: msg.role === "user" ? "row-reverse" : "row",
-            }}
+        <div className="chatContainer">
+          <Card ref={chatContainerRef} className="chatWindow">
+            {/* Conditional Rendering for Empty Chat History */}
+            {chatHistory.length === 0 ? (
+              <div
+                style={{
+                  textAlign: "center",
+                  padding: "20px",
+                  color: "#888",
+                  fontStyle: "italic",
+                }}
+              >
+                No messages yet! Start chatting by typing a message below. 😊
+              </div>
+            ) : (
+              chatHistory.map((msg, index) => (
+                <div
+                  key={index}
+                  style={{
+                    marginBottom: "15px",
+                    display: "flex",
+                    flexDirection: msg.role === "user" ? "row-reverse" : "row",
+                  }}
+                >
+                  <div
+                    style={{
+                      backgroundColor:
+                        msg.role === "user" ? "#d1e7fd" : "#f5f5f5",
+                      padding: "10px 15px",
+                      borderRadius: "16px",
+                      maxWidth: "80%",
+                      boxShadow: "0 2px 4px rgba(0, 0, 0, 0.1)",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    <strong>
+                      {msg.role === "user" ? "You:" : "Assistant:"}
+                    </strong>{" "}
+                    <MarkdownViewer content={msg.content} isRTL={isRTL} />
+                  </div>
+                </div>
+              ))
+            )}
+          </Card>
+
+          {/* Message Input */}
+          <form
+            onSubmit={handleMessageSubmit}
+            style={{ display: "flex", gap: "10px", alignItems: "center" }}
           >
-            <div
-              style={{
-                backgroundColor: msg.role === "user" ? "#d1e7fd" : "#f5f5f5",
-                padding: "10px 15px",
-                borderRadius: "16px",
-                maxWidth: "80%",
-                boxShadow: "0 2px 4px rgba(0, 0, 0, 0.1)",
-                wordBreak: "break-word",
-              }}
-            >
-              <strong>{msg.role === "user" ? "You:" : "Assistant:"}</strong>{" "}
-              <MarkdownViewer content={msg.content} />
+            <div className="input-container">
+              <Input
+                value={messageInput}
+                onChange={(e) => setMessageInput(e.target.value)}
+                placeholder="Type your message here..."
+                style={{
+                  flex: 1,
+                  padding: "10px",
+                  borderRadius: "4px",
+                  border: "1px solid #ddd",
+                }}
+              />
+              <Select
+                className="select-box"
+                defaultValue={llmModel}
+                onChange={handleModelChange}
+              >
+                {llmModels.map((option) => (
+                  <Option key={option} value={option}>
+                    {option}
+                  </Option>
+                ))}
+              </Select>
             </div>
-          </div>
-        ))
-      )}
-    </Card>
-
-    {/* Message Input */}
-    <form
-      onSubmit={handleMessageSubmit}
-      style={{ display: "flex", gap: "10px", alignItems: "center" }}
-    >
-      <Input
-        value={messageInput}
-        onChange={(e) => setMessageInput(e.target.value)}
-        placeholder="Type your message here..."
-        style={{
-          flex: 1,
-          padding: "10px",
-          borderRadius: "4px",
-          border: "1px solid #ddd",
-        }}
-      />
-      <Upload
-        beforeUpload={(file) => {
-          handleFileUpload(file);
-          return false; // Prevent default upload behavior
-        }}
-        showUploadList={false}
-      >
-        <Button icon={<PaperClipOutlined />} loading={docLoading}>
-          Attach
-        </Button>
-      </Upload>
-      <Button type="primary" htmlType="submit" loading={loading}>
-        Send
-      </Button>
-    </form>
-  </div>
-
-  {/* Uploaded Documents Section */}
-  {documents.length > 0 ? (
-    <div className="documentContainer">
-      <List
-        header={<div className="documentTitle">Uploaded Documents</div>}
-        dataSource={documents}
-        renderItem={(doc) => (
-          <List.Item>
-            {doc.name} ({doc.file_name})
-            <Popconfirm
-              title="Are you sure to remove this document?"
-              onConfirm={async () => {
-                try {
-                  const token = localStorage.getItem("token");
-                  await documentApi.removeKnowledgeBaseFromChat(
-                    token,
-                    doc.kb_id,
-                    chat.chat_id
-                  );
-                  message.success("Document removed successfully.");
-                  fetchDocumentsForChat(chat.chat_id);
-                } catch (error) {
-                  message.error("Failed to remove document.");
-                }
+            <Upload
+              beforeUpload={(file) => {
+                handleFileUpload(file);
+                return false;
               }}
-              okText="Yes"
-              cancelText="No"
+              showUploadList={false}
             >
-              <Button type="link">Remove</Button>
-            </Popconfirm>
-          </List.Item>
-        )}
-      />
-    </div>
-  ) : null}
-</div>
+              <Button
+                className="primary-btn-outline"
+                icon={<PaperClipOutlined />}
+                loading={docLoading}
+              >
+                Attach
+              </Button>
+            </Upload>
+            <Button
+              className="primary-btn"
+              type="primary"
+              htmlType="submit"
+              loading={loading}
+            >
+              Send
+            </Button>
+          </form>
+        </div>
+
+        {/* Uploaded Documents Section */}
+        {documents.length > 0 ? (
+          <div className="documentContainer">
+            <List
+              style={{ padding: 0 }}
+              header={<div className="documentTitle">Uploaded Documents</div>}
+              dataSource={documents}
+              renderItem={(doc) => (
+                <List.Item
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    padding: "10px",
+                  }}
+                >
+                  {doc.name}
+                  <Popconfirm
+                    title="Are you sure to remove this document?"
+                    onConfirm={async () => {
+                      try {
+                        const token = localStorage.getItem("token");
+                        await documentApi.removeKnowledgeBaseFromChat(
+                          token,
+                          doc.kb_id,
+                          chat.chat_id
+                        );
+                        message.success("Document removed successfully.");
+                        fetchDocumentsForChat(chat.chat_id);
+                      } catch (error) {
+                        message.error("Failed to remove document.");
+                      }
+                    }}
+                    okText="Yes"
+                    cancelText="No"
+                  >
+                    <Button type="icon">
+                      <DeleteOutlined
+                        className="trash-icon"
+                        style={{
+                          color: "#ff4d4f",
+                        }}
+                      />
+                    </Button>
+                  </Popconfirm>
+                </List.Item>
+              )}
+            />
+          </div>
+        ) : null}
+      </div>
     </>
   );
 };

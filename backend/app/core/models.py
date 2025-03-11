@@ -51,6 +51,8 @@ class Chat(BaseModel):
     title: str
     messages: List[ChatMessage] = []
     created_at: datetime = datetime.utcnow()
+    updated_at: datetime = datetime.utcnow()
+    llm_model_name: Optional[str] = None
 
 
 class KnowledgeBase(BaseModel):

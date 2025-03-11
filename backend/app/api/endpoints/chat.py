@@ -72,7 +72,7 @@ async def delete_chats(request: DeleteChatRequest, authorization: str = Header(N
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-@router.get("/chats/{chat_id}/history", response_model=list)
+@router.get("/chats/{chat_id}/history", response_model=dict)
 async def get_chat_history_endpoint(chat_id: str, authorization: str = Header(None)):
     """
     Retrieve the chat history for a specific chat session.

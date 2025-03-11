@@ -6,6 +6,16 @@ const apiUrl = axios.create({
 
 export const api = {
   getSessions: () => apiUrl.get("/chat/sessions"),
+  fetchLlmModels: (token) =>
+    apiUrl.get("/fetch-llm-models", {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+  saveLlmModel: (token, chat_id, llmModel) =>
+    apiUrl.post(
+      "/save-llm-model",
+      { chat_id: chat_id, llm_model: llmModel },
+      { headers: { Authorization: `Bearer ${token}` } }
+    ),
   createSession: (name) => apiUrl.post("/chat/sessions", { name }), // Send as JSON body
   deleteSession: (sessionId) => apiUrl.delete(`/chat/sessions/${sessionId}`),
   clearHistory: (sessionId) => apiUrl.post(`/chat/sessions/${sessionId}/clear`),
@@ -26,7 +36,8 @@ export const api = {
       headers: { "Content-Type": "multipart/form-data" },
     }),
   getSettings: () => apiUrl.get("/settings/get-settings"),
-  updateSettings: (settings) => apiUrl.post("/settings/save-settings", settings),
+  updateSettings: (settings) =>
+    apiUrl.post("/settings/save-settings", settings),
   saveSettings: (token, settings) =>
     apiUrl.post(
       "/settings/save-settings",

@@ -1,52 +1,83 @@
 .markdown-container {
-    font-family: Arial, sans-serif;
-    max-width: 800px;
-  }
-  
-  .markdown-container h1 {
-    font-size: 24px;
-    font-weight: bold;
-    color: #333;
-    margin-bottom: 20px;
-  }
-  
-  .markdown-container h2 {
-    font-size: 20px;
-    font-weight: bold;
-    color: #555;
-    margin-bottom: 15px;
-  }
-  
-  .markdown-container h3 {
-    font-size: 18px;
-    font-weight: bold;
-    color: #666;
-    margin-bottom: 10px;
-  }
-  
-  .markdown-container ul {
-    list-style-type: disc;
-    margin-left: 20px;
-    margin-bottom: 15px;
-  }
-  
-  .markdown-container li {
-    margin-bottom: 8px;
-    color: #666;
-  }
-  
-  .markdown-container p {
-    color: #666;
-    line-height: 1.6;
-    margin-bottom: 15px;
-  }
-  
-  .markdown-container strong {
-    font-weight: bold;
-    color: #333;
-  }
-  
-  .markdown-container em {
-    font-style: italic;
-    color: #555;
-  }
+  font-family: Arial, sans-serif;
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 20px;
+  text-align: start; /* Ensures alignment works for both LTR and RTL */
+}
+
+.markdown-container.rtl {
+  text-align: end; /* Align text to the right for RTL */
+}
+
+.markdown-container h1,
+.markdown-container h2,
+.markdown-container h3 {
+  font-weight: bold;
+  color: #333;
+  margin-bottom: 20px;
+}
+
+.markdown-container blockquote {
+  border-left: 4px solid #ccc;
+  padding-left: 10px;
+  margin: 10px 0;
+  color: #666;
+}
+
+.markdown-container ul,
+.markdown-container ol {
+  margin-left: 20px;
+  margin-bottom: 15px;
+  padding-inline-start: 20px; /* Ensures proper indentation for RTL */
+}
+
+.markdown-container.rtl ul,
+.markdown-container.rtl ol {
+  margin-right: 20px; /* Adjust for RTL */
+  margin-left: 0;
+}
+
+.markdown-container li {
+  margin-bottom: 8px;
+  color: #666;
+}
+
+.markdown-container p {
+  color: #666;
+  line-height: 1.6;
+  margin-bottom: 15px;
+}
+
+.markdown-container strong {
+  font-weight: bold;
+  color: #333;
+}
+
+.markdown-container em {
+  font-style: italic;
+  color: #555;
+}
+
+.markdown-container code {
+  background-color: #f4f4f4;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-family: monospace;
+}
+
+.markdown-container a {
+  color: #007bff;
+  text-decoration: none;
+}
+
+.markdown-container a:hover {
+  text-decoration: underline;
+}
+
+.markdown-container hr {
+  border: 0;
+  height: 1px;
+  background: #ccc;
+  margin: 20px 0;
+}

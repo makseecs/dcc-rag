@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     TEMPERATURE: float = 0.7
     TOP_P: float = 0.9
     TOP_K: int = 0
-    MODEL_NAME: str = "llama3.1"
+    MODEL_NAME: str = "qwen2.5:7b"
     LLM_URL_EMBEDDINGS: str = "http://192.168.1.149:11434/api/embeddings"
     OLLAMA_URL: str = "http://192.168.1.149:11434"
     EMBEDDING_MODEL: str = "nomic-embed-text:latest"
@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     MONGO_URI: str = os.getenv("MONGO_URI", "mongodb://localhost:27017")
     DATABASE_NAME: str = os.getenv("DATABASE_NAME", "rag_chat")
     SECRET_KEY: str="your_secret_key_for_jwt"
+    LLL_MODELS: list = ["qwen2.5:7b","llama3.1","deepseek-r1:14b"]
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

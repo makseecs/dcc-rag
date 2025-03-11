@@ -16,3 +16,4 @@ tiktoken
 motor
 bcrypt
 pyjwt
+langdetect

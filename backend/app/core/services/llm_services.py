@@ -15,7 +15,7 @@ import ollama
 from langchain_community.document_loaders import PyMuPDFLoader
 from langchain_core.documents import Document
 from langchain_ollama import OllamaEmbeddings
-# from langchain_redis import RedisConfig, RedisVectorStore
+from langdetect import detect, LangDetectException
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import CrossEncoder
 from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
@@ -175,22 +175,27 @@ def re_rank_cross_encoders(prompt: str, documents: List[str]) -> Tuple[str, List
     return relevant_text, relevant_text_ids
 
 
+from langdetect import detect, LangDetectException
+from typing import List, Union
+from datetime import datetime
+from bson import ObjectId
 
 async def call_llm(
     prompt: str,
     chat_id: str,
     chat_history: List[Union[ChatMessage, dict]] = None,  # Allow both ChatMessage and dict
     session_id: str = None
-) -> str:
+) -> dict:
     """
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
+    Detects the language of the response and returns it along with the formatted response.
     """
     # Step 1: Check semantic cache for a similar query
     # cached_result = query_semantic_cache(prompt)
     # if cached_result:
     #     print("Debug: Using cached response.")
     #     cached_response = cached_result[0][0].page_content  # Extract the cached response
-    #     return cached_response
+    #     return {"formatted_response": cached_response, "language": detect(cached_response)}
 
     # Step 2: Fetch the chat document to determine associated knowledge bases
     chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
@@ -208,9 +213,11 @@ async def call_llm(
     
     # Step 3: Retrieve relevant chunks using RAG
     collection_name = f"chat_{chat_id}"  # Collection tied to the chat
-    print("llm_service before retriving chunks")
+    print("llm_service before retrieving chunks")
+    
+    user_settings = await get_user_chat_settings(user_id=chat["user_id"])
     try:
-        rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_id=chat["user_id"])
+        rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
     except Exception as e:
         print(f"Error retrieving relevant chunks: {str(e)}")
         rag_results = []
@@ -218,13 +225,8 @@ async def call_llm(
     # Use RAG results as context if available; otherwise, fallback to full knowledge base content
     context = "\n".join(rag_results) if rag_results else kb_content
     
-    #print(f"Context = {context}")
     # Step 4: Prepare the messages for the LLM
     messages = [{"role": "system", "content": system_prompt}]
-    #tokens = count_tokens(messages)
-
-    #print(f"tokens before = {tokens}")
-
     if chat_history:
         for msg in reversed(chat_history):
             # Normalize the message to a ChatMessage object if it's a dictionary
@@ -237,7 +239,7 @@ async def call_llm(
             messages.insert(0, {"role": msg.role, "content": msg.content})
             chat_tokens = count_tokens(messages)
             print(chat_tokens)
-            if(chat_tokens > 3000):
+            if chat_tokens > user_settings.get("MAX_TOKENS", 4096):
                 print("Tokens Exceeded")
                 messages.pop(0)
                 break
@@ -248,52 +250,45 @@ async def call_llm(
     tokens = count_tokens(messages)
     print(f"tokens after = {tokens}")
 
-    print("now calling ollama for chat")
-    # Step 5: Use non-streaming mode to get the full response at once
-    # response = ollama.chat(
-        
-    #     model=settings.MODEL_NAME,
-    #     stream=False,  # Disable streaming to get the full response
-    #     messages=messages,
-    # )
     payload = {
-        "model":settings.MODEL_NAME,
-        "stream":False,  # Disable streaming to get the full response
-        "messages":messages,
+        "model": chat.get("llm_model_name", settings.MODEL_NAME),
+        "stream": False,  # Disable streaming to get the full response
+        "messages": messages,
     }
     response = requests.post(f"{settings.OLLAMA_URL}/api/chat", json=payload)
 
-    # Step 3: Check if the request was successful
+    # Step 5: Check if the request was successful
     if response.status_code != 200:
         raise Exception(f"Ollama API error: {response.status_code}, {response.text}")
 
-    # Step 4: Extract the full response content
+    # Step 6: Extract the full response content
     response_data = response.json()
     full_response = response_data.get("message", {}).get("content", "")
 
-    # Debugging output
-    #print(f"Debug: Full LLM response: {full_response}")
-
-    # Step 5: Format the response to include newlines, paragraphs, and numbered lists  formatted_response = format_response(full_respo
-    # Step 6: Format the response to include newlines, paragraphs, and numbered lists in Markdown
+    # Step 7: Format the response to include newlines, paragraphs, and numbered lists
     formatted_response = format_response(full_response)
-    
-    # Step 7: Update semantic cache with the new response
-    # vector_store = get_redis_store()
-    # vector_store.add_documents([Document(page_content=prompt, metadata={"answer": formatted_response})])
-    # print("Debug: Updated semantic cache with new response.")
-    
-    # Step 8: Update session history if session_id is provided
+
+    # Step 8: Detect the language of the response
+    try:
+        detected_language = detect(formatted_response)  # Detect language (e.g., 'en', 'ar', 'fr')
+    except LangDetectException:
+        detected_language = "unknown"  # Fallback if language detection fails
+
+    # Step 9: Update session history if session_id is provided
     if session_id and session_id in sessions:
         current_session = sessions[session_id]
         current_session.messages.append(ChatMessage(role="user", content=prompt, timestamp=datetime.now()))
         current_session.messages.append(ChatMessage(role="assistant", content=formatted_response, timestamp=datetime.now()))
         current_session.last_updated = datetime.now()
-    
-    return formatted_response
+
+    # Return both the formatted response and the detected language
+    return {
+        "formatted_response": formatted_response,
+        "language": detected_language
+    }
 
 
-async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_id: str) -> List[str]:
+async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_settings: dict) -> List[str]:
     """
     Retrieve relevant chunks from the vector database based on the user's prompt.
     """
@@ -301,7 +296,6 @@ async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_id: s
         # Get the vector collection
         collection = get_vector_collection(collection_name)
         # Fetch user-specific settings
-        user_settings = await get_user_chat_settings(user_id)
         # Query the collection for relevant chunks
         results = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5))
         relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
@@ -347,13 +341,7 @@ def format_response(content: str) -> str:
                     # Capitalize the first letter of the cleaned text for consistency and format as Markdown
                     cleaned_text = cleaned_text[0].upper() + cleaned_text[1:] if cleaned_text else cleaned_text
                     # Extract status (Completed, In Progress, etc.) and description
-                    status_match = re.search(r':\s*(Completed|In Progress|Planned)?\s*-?\s*(Description:.*)?$', cleaned_text)
-                    if status_match:
-                        status_part = status_match.group(1) or ""
-                        desc_part = status_match.group(2) or ""
-                        formatted_item = f"{cleaned_text.replace(status_match.group(0), '')}{status_part}{desc_part}"
-                    else:
-                        formatted_item = f"{cleaned_text}:"
+                    formatted_item = f"{cleaned_text}:"
                     current_list.append(formatted_item)
             continue
 

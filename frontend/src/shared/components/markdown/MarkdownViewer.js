@@ -1,52 +1,59 @@
 import React from "react";
 import "./MarkdownViewer.css";
+
 // Helper function to parse Markdown content
 const parseMarkdown = (text) => {
   // Split the text into lines
   return text?.split("\n").map((line, index) => {
     // Parse bold text (e.g., **bold**)
     let boldRegex = /\*\*(.*?)\*\*/g;
-    line = line.replace(boldRegex, "$1");
+    line = line.replace(boldRegex, "<strong>$1</strong>");
 
     // Parse italic text (e.g., *italic* or _italic_)
     let italicRegex = /(\*|_)(.*?)\1/g;
-    line = line.replace(italicRegex, "$2");
+    line = line.replace(italicRegex, "<em>$2</em>");
+
     // Parse headings (e.g., #, ##, ###)
     if (line.startsWith("### ")) {
-      return <h3 key={index}>{line.replace("### ", "")}</h3>;
+      return `<h3 key="${index}" dir="auto">${line.replace("### ", "")}</h3>`;
     }
     if (line.startsWith("## ")) {
-      return <h2 key={index}>{line.replace("## ", "")}</h2>;
+      return `<h2 key="${index}" dir="auto">${line.replace("## ", "")}</h2>`;
     }
     if (line.startsWith("# ")) {
-      return <h1 key={index}>{line.replace("# ", "")}</h1>;
+      return `<h1 key="${index}" dir="auto">${line.replace("# ", "")}</h1>`;
     }
 
     // Parse unordered lists (e.g., - or *)
     if (line.startsWith("- ") || line.startsWith("* ")) {
-      return <li key={index}>{line.slice(2)}</li>;
+      return `<li key="${index}" dir="auto">${line.slice(2)}</li>`;
     }
-
 
     // Parse paragraphs
     if (line.trim() === "") {
-      return <br key={index} />; // Handle empty lines as line breaks
+      return `<br key="${index}" />`; // Handle empty lines as line breaks
     }
-    let br = /\*\*(.*?)\*\*/g;
-    line = line.replace(br, "<strong>$1</strong>");
 
-    // Parse italic text (e.g., *italic* or _italic_)
-    let ir = /(\*|_)(.*?)\1/g;
-    line = line.replace(ir, "<em>$2</em>");
-
-    return <p key={index} dangerouslySetInnerHTML={{ __html: line }} />;
-  });
+    // Return parsed paragraph with HTML support
+    return `<p key="${index}" dir="auto">${line}</p>`;
+  }).join(""); // Join the array into a single HTML string
 };
 
 // Main Markdown Viewer Component
 const MarkdownViewer = ({ content }) => {
+  // Check if the content is already in HTML format
+  const isHtmlContent = /<[a-z][\s\S]*>/i.test(content);
+  
   return (
-    <div className="markdown-container">{parseMarkdown(content)}</div>
+    <div className="markdown-container">
+      {isHtmlContent ? (
+        // Render as HTML if the content contains HTML tags
+        <div dangerouslySetInnerHTML={{ __html: content }} />
+      ) : (
+        // Otherwise, parse and render as Markdown
+        <div dangerouslySetInnerHTML={{ __html: parseMarkdown(content) }} />
+      )}
+    </div>
   );
 };
 

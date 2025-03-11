@@ -12,7 +12,7 @@ async def create_chat(user_id: str, title: str) -> dict:
     """
     Create a new chat for a specific user.
     """
-    chat_data = Chat(user_id=user_id, title=title, messages=[], created_at=datetime.utcnow()).dict()
+    chat_data = Chat(user_id=user_id, title=title, llm_model_name=settings.MODEL_NAME, messages=[], created_at=datetime.utcnow()).dict()
     result = await db.chats.insert_one(chat_data)
     return {"chat_id": str(result.inserted_id), "message": "Chat created successfully"}
 
@@ -60,9 +60,10 @@ async def get_chat_history(chat_id: str, user_id: str) -> list:
     chat = await db.chats.find_one({"_id": ObjectId(chat_id), "user_id": user_id})
     if not chat:
         raise ValueError("Chat not found or you do not have permission to access it.")
-    
+    chatObj = Chat(**chat)
+    chat = chatObj.dict()
     # Return the messages field (chat history)
-    return chat.get("messages", [])
+    return chat
 
 async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: str) -> dict:
     """
@@ -105,7 +106,7 @@ async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: st
 
     print("embeddings fetched: ",context)
     try:
-        llm_response = await call_llm(
+        llm_res = await call_llm(
             prompt=augmented_prompt,  # Use the augmented prompt with context
             chat_id=chat_id,
             chat_history=chat_history,
@@ -113,7 +114,7 @@ async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: st
         )
     except Exception as e:
         raise ValueError(f"Failed to generate LLM response: {str(e)}")
-
+    llm_response = llm_res.get("formatted_response", "")
     # Handle cases where the LLM cannot answer due to lack of context
     if not llm_response.strip():
         llm_response = "I cannot find this in my knowledge base."
@@ -131,7 +132,7 @@ async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: st
     if result.modified_count == 0:
         raise ValueError("Failed to update chat messages")
 
-    return {"message": "Message added successfully", "response": llm_response}
+    return {"message": "Message added successfully", "response": llm_response ,"language": llm_res.get("language","en")}
 
 
 # Knowledge Base Management Services

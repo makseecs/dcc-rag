@@ -168,10 +168,6 @@
   /* Faster transitions */
 }
 
-.send-button:hover {
-  background-color: #1666c0;
-  transform: translateY(-2px);
-}
 
 .clear-button:hover {
   background-color: #ff4d4f;

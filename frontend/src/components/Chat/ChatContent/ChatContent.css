@@ -17,17 +17,23 @@
   overflow-y: auto;
   margin-bottom: 20px;
 }
+.ant-list .ant-list-header {
+  padding: 0;
+}
 .documentContainer {
   margin-bottom: 20px;
   margin-left: 20px;
   max-width: 300px;
   background: white;
-  padding: 10px;
   overflow-y: scroll;
 }
 .documentTitle {
   font-weight: 700;
   color: #353535;
+  text-align: center;
+  background: #001529;
+  padding: 10px 0;
+  color: white;
 }
 .chatHeaderContainer {
   display: flex;
@@ -38,4 +44,19 @@
 .clearChatHistoryButton {
   margin-bottom: 20px;
   color: #ff6d6d;
+}
+.input-container {
+    position: relative;
+    width: 100%;
+}
+.select-box {
+    position: absolute;
+    right: 10px;
+    top: 5px;
+}
+.ant-select-selector {
+    border: none !important;
+}
+.ant-select-dropdown {
+    min-width: 150px;
 }

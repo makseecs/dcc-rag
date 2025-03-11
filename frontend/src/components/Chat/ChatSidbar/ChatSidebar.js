@@ -145,7 +145,7 @@ const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
               padding: "10px",
               backgroundColor:
                 selectedChat?.chat_id === chat.chat_id
-                  ? "#d1e7fd"
+                  ? "#00152926"
                   : "transparent",
               transition: "background-color 0.3s",
               position: "relative",
@@ -175,6 +175,7 @@ const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
       />
       <Button
         type="primary"
+        className="primary-btn"
         onClick={showNewChatModal}
         style={{ margin: "20px" }}
       >

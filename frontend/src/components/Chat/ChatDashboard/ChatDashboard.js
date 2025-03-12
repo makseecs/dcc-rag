@@ -23,7 +23,10 @@ const ChatDashboard = () => {
       const response = await chatApi.fetchChats(token);
       setChats(response.data);
     } catch (error) {
-      console.error("Failed to fetch chats:", error.response?.data || error.message);
+      console.error(
+        "Failed to fetch chats:",
+        error.response?.data || error.message
+      );
     }
   };
 
@@ -35,13 +38,18 @@ const ChatDashboard = () => {
     try {
       const token = localStorage.getItem("token");
       await chatApi.deleteChat(token, chatId);
-      setChats((prevChats) => prevChats.filter((chat) => chat.chat_id !== chatId));
+      setChats((prevChats) =>
+        prevChats.filter((chat) => chat.chat_id !== chatId)
+      );
       if (selectedChat && selectedChat.chat_id === chatId) {
         setSelectedChat(null);
       }
       message.success("Chat deleted successfully!");
     } catch (error) {
-      console.error("Failed to delete chat:", error.response?.data || error.message);
+      console.error(
+        "Failed to delete chat:",
+        error.response?.data || error.message
+      );
       message.error("Failed to delete chat.");
     }
   };
@@ -49,7 +57,14 @@ const ChatDashboard = () => {
   return (
     <Layout style={{ backgroundColor: "#f5f5f5", overflow: "hidden" }}>
       {/* Sidebar */}
-      <Sider width={300} style={{ background: "#fff", borderRight: "1px solid #ddd" }}>
+      <Sider
+        width={300}
+        style={{
+          background: "#fff",
+          borderRight: "1px solid #ddd",
+          height: "calc(100vh - 64px)",
+        }}
+      >
         <ChatSidebar
           chats={chats}
           selectedChat={selectedChat}
@@ -63,7 +78,70 @@ const ChatDashboard = () => {
         {selectedChat ? (
           <ChatContent chat={selectedChat} />
         ) : (
-          <div className="emptyTitle">Select or create a chat to start messaging</div>
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              height: "100%",
+              color: "#666",
+              padding: "20px",
+            }}
+          >
+            <div
+              style={{
+                background: "#f5f5f5",
+                borderRadius: "12px",
+                padding: "30px",
+                marginBottom: "20px",
+                boxShadow: "0 4px 8px rgba(0, 0, 0, 0.05)",
+              }}
+            >
+              <img
+                src="https://cdn-icons-png.flaticon.com/512/1041/1041916.png"
+                alt="Empty chat illustration"
+                style={{
+                  width: "120px",
+                  height: "120px",
+                  opacity: "0.7",
+                }}
+              />
+            </div>
+            <h2
+              style={{
+                fontSize: "24px",
+                fontWeight: "500",
+                marginBottom: "12px",
+                color: "#333",
+              }}
+            >
+              Let's explore knowledge with AI
+            </h2>
+            <p
+              style={{
+                fontSize: "16px",
+                color: "#666",
+                textAlign: "center",
+                maxWidth: "500px",
+              }}
+            >
+              Select or create a chat to start messaging
+            </p>
+            <Button
+              type="primary"
+              className="primary-btn"
+              size="large"
+              onClick={() => {
+                const sidebarButton = document.querySelector(".primary-btn");
+                if (sidebarButton) {
+                  sidebarButton.click();
+                }
+              }}
+            >
+              Start New Chat
+            </Button>
+          </div>
         )}
       </Content>
     </Layout>

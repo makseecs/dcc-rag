@@ -10,7 +10,11 @@ import {
   message,
   Switch,
 } from "antd";
-import { PaperClipOutlined, DeleteOutlined } from "@ant-design/icons";
+import {
+  PaperClipOutlined,
+  DeleteOutlined,
+  FilePdfOutlined,
+} from "@ant-design/icons";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import chatApi from "../../../services/chatService";
 import documentApi from "../../../services/documentService";
@@ -95,6 +99,7 @@ const ChatContent = ({ chat }) => {
   };
 
   const handleMessageSubmit = async (e) => {
+    console.log({ chatHistory });
     e.preventDefault();
     if (!messageInput.trim()) {
       message.warning("Message cannot be empty.");
@@ -190,6 +195,20 @@ const ChatContent = ({ chat }) => {
     }
   };
 
+  const getLogo = () => {
+    console.log(llmModel);
+    switch (llmModel) {
+      case "deepseek-r1:14b":
+        return "deepseek.png";
+      case "qwen2.5:7b":
+        return "qwen.png";
+      case "llama3.1":
+        return "llama.png";
+
+      default:
+        return "llama.png";
+    }
+}
   const handleToggleDeactivate = async (docId, deactivated) => {
     try {
       const token = localStorage.getItem("token");
@@ -211,9 +230,10 @@ const ChatContent = ({ chat }) => {
       <div className="chatHeaderContainer">
         <div
           style={{
-            fontWeight: "bold",
+            fontWeight: "500",
             marginBottom: "20px",
             fontSize: "1.5rem",
+            textTransform: "capitalize",
           }}
         >
           Chat: {chat.title}
@@ -291,6 +311,7 @@ const ChatContent = ({ chat }) => {
                   border: "1px solid #ddd",
                 }}
               />
+              {console.log(llmModels, llmModel)}
               <Select
                 className="select-box"
                 defaultValue={llmModel}
@@ -391,30 +412,29 @@ const ChatContent = ({ chat }) => {
                 </List.Item>
               )}
             />
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "16px",
+                borderTop: "1px solid #eee",
+                gap: "8px",
+              }}
+            >
+              <img
+                src={`/images/${getLogo()}`}
+                alt="Qwen Logo"
+                style={{
+                  width: "auto",
+                  height: "24px",
+                }}
+              />
+            </div>
           </div>
         ) : (
           <div>No documents uploaded for this chat.</div>
-        )}
-
-        {/* Document Upload */}
-        {!docLoading ? (
-          <Upload
-            beforeUpload={(file) => {
-              handleFileUpload(file);
-              return false; // Prevent default upload behavior
-            }}
-            showUploadList={false}
-          >
-            <Button
-              className="primary-btn-outline"
-              icon={<PaperClipOutlined />}
-              loading={docLoading}
-            >
-              Attach
-            </Button>
-          </Upload>
-        ) : (
-          <div>Document Uploading ...</div>
         )}
       </div>
     </>

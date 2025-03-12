@@ -60,7 +60,8 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
             content="\n".join([split.page_content for split in splits]),
             file_name=file_name,
             created_at=datetime.now(),
-            shared_with_chats=[chat_id]  # Automatically share with the associated chat
+            shared_with_chats=[chat_id],  # Automatically share with the associated chat
+            deactivated=False  # Default to False
         ).dict()
         result = await db.knowledge_bases.insert_one(kb_data)
         return {"kb_id": str(result.inserted_id)}
@@ -70,7 +71,20 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
 
+async def toggle_knowledge_base(user_id: str, kb_id: str, deactivate: bool = True):
+    """
+    Deactivate or activate a knowledge base.
+    """
+    kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id), "user_id": user_id})
+    if not kb:
+        raise ValueError("Knowledge base not found or you do not have permission to access it.")
 
+    # Update the 'deactivated' field
+    await db.knowledge_bases.update_one(
+        {"_id": ObjectId(kb_id)},
+        {"$set": {"deactivated": deactivate}}
+    )
+    
 async def get_user_knowledge_bases(user_id: str) -> list:
     """
     Retrieve all knowledge bases for a specific user.
@@ -82,7 +96,8 @@ async def get_user_knowledge_bases(user_id: str) -> list:
             "name": kb["name"],
             "file_name": kb["file_name"],
             "created_at": kb["created_at"],
-            "shared_with_chats": kb.get("shared_with_chats", [])
+            "shared_with_chats": kb.get("shared_with_chats", []),
+            "deactivated": kb.get("deactivated", False)
         }
         for kb in kbs
     ]
@@ -171,13 +186,20 @@ def embed_and_store_chunks(splits: List[Document], collection_name: str):
 async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_id: str) -> List[str]:
     """
     Retrieve relevant chunks from the vector database based on the user's prompt.
+    Exclude deactivated documents.
     """
     # Get the vector collection
     collection = get_vector_collection(collection_name)
+
     # Fetch user-specific settings
     user_settings = await get_user_chat_settings(user_id)
+
     # Query the collection for relevant chunks
-    results = collection.query(query_texts=[prompt], n_result=user_settings.get("TOP_N",5))
+    results = collection.query(
+        query_texts=[prompt],
+        n_results=user_settings.get("TOP_N", 5),
+        where={"deactivated": False}  # Exclude deactivated documents
+    )
     relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
     return relevant_chunks
 

@@ -354,11 +354,12 @@ async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_setti
     Retrieve relevant chunks from the vector database based on the user's prompt.
     """
     try:
+        print("Retrieving relevant chunks from collection:", collection_name)
         # Get the vector collection
         collection = get_vector_collection(collection_name)
         # Fetch user-specific settings
         # Query the collection for relevant chunks
-        results = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5))
+        results = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5), where={"deactivated": False} )
         relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
         
         return relevant_chunks

@@ -8,6 +8,7 @@ import {
   Select,
   Popconfirm,
   message,
+  Switch,
 } from "antd";
 import { PaperClipOutlined, DeleteOutlined } from "@ant-design/icons";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
@@ -188,6 +189,23 @@ const ChatContent = ({ chat }) => {
       message.error("Failed to clear chat history.");
     }
   };
+
+  const handleToggleDeactivate = async (docId, deactivated) => {
+    try {
+      const token = localStorage.getItem("token");
+      await documentApi.deactivateDocument(token, docId, deactivated);
+      message.success(
+        `Document ${deactivated ? "deactivated" : "activated"} successfully.`
+      );
+      fetchDocumentsForChat(chat.chat_id);
+    } catch (error) {
+      console.error(
+        "Failed to toggle document status:",
+        error.response?.data || error.message
+      );
+      message.error("Failed to update document status.");
+    }
+  };
   return (
     <>
       <div className="chatHeaderContainer">
@@ -326,40 +344,78 @@ const ChatContent = ({ chat }) => {
                     padding: "10px",
                   }}
                 >
-                  {doc.name}
-                  <Popconfirm
-                    title="Are you sure to remove this document?"
-                    onConfirm={async () => {
-                      try {
-                        const token = localStorage.getItem("token");
-                        await documentApi.removeKnowledgeBaseFromChat(
-                          token,
-                          doc.kb_id,
-                          chat.chat_id
-                        );
-                        message.success("Document removed successfully.");
-                        fetchDocumentsForChat(chat.chat_id);
-                      } catch (error) {
-                        message.error("Failed to remove document.");
+                <Switch
+                      checked={!doc.deactivated} // Active means not deactivated
+                      onChange={(checked) =>
+                        handleToggleDeactivate(doc.kb_id, !checked)
                       }
+                    />
+                  <div style={{ marginLeft: "10px" }}>
+                    {doc.name} ({doc.file_name})
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "10px",
                     }}
-                    okText="Yes"
-                    cancelText="No"
                   >
-                    <Button type="icon">
-                      <DeleteOutlined
-                        className="trash-icon"
-                        style={{
-                          color: "#ff4d4f",
-                        }}
-                      />
-                    </Button>
-                  </Popconfirm>
+                   
+                    <Popconfirm
+                      title="Are you sure to remove this document?"
+                      onConfirm={async () => {
+                        try {
+                          const token = localStorage.getItem("token");
+                          await documentApi.removeKnowledgeBaseFromChat(
+                            token,
+                            doc.kb_id,
+                            chat.chat_id
+                          );
+                          message.success("Document removed successfully.");
+                          fetchDocumentsForChat(chat.chat_id);
+                        } catch (error) {
+                          message.error("Failed to remove document.");
+                        }
+                      }}
+                      okText="Yes"
+                      cancelText="No"
+                    >
+                      <Button type="icon">
+                        <DeleteOutlined
+                          className="trash-icon"
+                          style={{ color: "#ff4d4f" }}
+                        />
+                      </Button>
+                    </Popconfirm>
+                  </div>
                 </List.Item>
               )}
             />
           </div>
-        ) : null}
+        ) : (
+          <div>No documents uploaded for this chat.</div>
+        )}
+
+        {/* Document Upload */}
+        {!docLoading ? (
+          <Upload
+            beforeUpload={(file) => {
+              handleFileUpload(file);
+              return false; // Prevent default upload behavior
+            }}
+            showUploadList={false}
+          >
+            <Button
+              className="primary-btn-outline"
+              icon={<PaperClipOutlined />}
+              loading={docLoading}
+            >
+              Attach
+            </Button>
+          </Upload>
+        ) : (
+          <div>Document Uploading ...</div>
+        )}
       </div>
     </>
   );

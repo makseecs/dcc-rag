@@ -19,7 +19,6 @@ from langdetect import detect, LangDetectException
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import CrossEncoder
 from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
-
 from app.core.config import settings, db
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
@@ -159,6 +158,8 @@ def count_tokens(text):
     
     return total_tokens
 
+
+
 # def query_semantic_cache(query: str) -> Optional[List[Tuple[Document, float]]]:
 #     vector_store = get_redis_store()
 #     results = vector_store.similarity_search_with_score(query, k=1)
@@ -175,10 +176,79 @@ def re_rank_cross_encoders(prompt: str, documents: List[str]) -> Tuple[str, List
     return relevant_text, relevant_text_ids
 
 
-from langdetect import detect, LangDetectException
-from typing import List, Union
-from datetime import datetime
-from bson import ObjectId
+
+class Generate:
+    def __init__(self, prompt: str):
+        self.prompt = prompt
+
+    def call_ollama(self, user_input: Optional[Union[str, List[str], List[dict[str, str]]]] = None) -> str:
+        """Sends a request to the Ollama API and returns the response."""
+        
+        if isinstance(user_input, list):
+            if all(isinstance(item, dict) for item in user_input):
+                messages = user_input  # List of dicts
+            elif all(isinstance(item, str) for item in user_input):
+                messages = [{"role": "user", "content": msg.strip()} for msg in user_input if msg.strip()]
+                if not messages:
+                    raise ValueError("User input list is empty or contains only whitespace.")
+                messages.insert(0, {"role": "system", "content": self.prompt})
+            else:
+                raise ValueError("Invalid input: List must contain only strings or only dictionaries.")
+        else:
+            messages = [{"role": "system", "content": self.prompt}]
+            if user_input and isinstance(user_input, str) and user_input.strip():
+                messages.append({"role": "user", "content": user_input.strip()})
+            
+        payload = {
+            "model": settings.MODEL_NAME,
+            "stream": False,  # Disable streaming to get the full response
+            "messages": messages,
+        }
+
+        headers = {"Content-Type": "application/json"}
+        response = requests.post(f"{settings.OLLAMA_URL}/api/chat", json=payload, headers=headers)
+
+        if response.status_code != 200:
+            raise Exception(f"Ollama API error: {response.status_code}, {response.text}")
+
+        response_data = response.json()
+        return response_data.get("message", {}).get("content", "").strip()
+
+
+def reranker(query: str, documents: List[str]) -> List[str]:
+    if not documents:
+        raise ValueError("Documents list is empty.")
+    
+    rerank_prompt = f"""
+    Given the query: "{query}", rank the following documents from most to least relevant.
+
+    Return the ranked list in the format: [0, 1, 2, ...] based on relevance.
+
+    Documents:
+    """ + "\n".join(f"{i}: {doc}" for i, doc in enumerate(documents))
+    
+    gen = Generate(rerank_prompt)
+    ranked_response = gen.call_ollama("Rank the documents.")  # Explicit instruction
+    
+    try:
+        cleaned_response = ranked_response.strip("[] ")  # Remove brackets and extra spaces
+        ranked_indices = [int(i.strip()) for i in cleaned_response.split(",") if i.strip().isdigit()]
+
+        if not ranked_indices or any(i < 0 or i >= len(documents) for i in ranked_indices):
+            raise ValueError(f"Invalid ranking response: {ranked_response}")
+    except ValueError:
+        raise Exception(f"Failed to parse the ranked response from Ollama: {ranked_response}")
+    
+    return [documents[i] for i in ranked_indices]
+
+
+
+def rewriter(text:str) -> str:
+    rewrite_prompt = "Rephrase the following query in 3 ways: "
+    gen2 = Generate(rewrite_prompt)
+    rewritten_response = gen2.call_ollama(text)
+    return rewritten_response
+
 
 async def call_llm(
     prompt: str,
@@ -213,20 +283,23 @@ async def call_llm(
     
     # Step 3: Retrieve relevant chunks using RAG
     collection_name = f"chat_{chat_id}"  # Collection tied to the chat
-    print("llm_service before retrieving chunks")
-    
     user_settings = await get_user_chat_settings(user_id=chat["user_id"])
+
     try:
         rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
     except Exception as e:
         print(f"Error retrieving relevant chunks: {str(e)}")
         rag_results = []
-    print("After retrieving chunks")
     # Use RAG results as context if available; otherwise, fallback to full knowledge base content
+
+    #print(f"RAG Results: {rag_results}")
+    # reranked_rag = reranker(prompt,rag_results)
+    #print(f"Reranked RAG: {reranked_rag}")
+    # rag_results = reranked_rag
     context = "\n".join(rag_results) if rag_results else kb_content
     
-    # Step 4: Prepare the messages for the LLM
-    messages = [{"role": "system", "content": system_prompt}]
+    messages: List[dict[str, str]] = []
+
     if chat_history:
         for msg in reversed(chat_history):
             # Normalize the message to a ChatMessage object if it's a dictionary
@@ -245,36 +318,24 @@ async def call_llm(
                 break
 
     # Add the user's current prompt with the context
+    #rewritten_prompt = rewriter(prompt)
+
     messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
 
     tokens = count_tokens(messages)
     print(f"tokens after = {tokens}")
 
-    payload = {
-        "model": chat.get("llm_model_name", settings.MODEL_NAME),
-        "stream": False,  # Disable streaming to get the full response
-        "messages": messages,
-    }
-    response = requests.post(f"{settings.OLLAMA_URL}/api/chat", json=payload)
+    print("now calling ollama for chat")
+    gen1 = Generate(system_prompt)
+    full_response = gen1.call_ollama(messages)
 
-    # Step 5: Check if the request was successful
-    if response.status_code != 200:
-        raise Exception(f"Ollama API error: {response.status_code}, {response.text}")
-
-    # Step 6: Extract the full response content
-    response_data = response.json()
-    full_response = response_data.get("message", {}).get("content", "")
-
-    # Step 7: Format the response to include newlines, paragraphs, and numbered lists
     formatted_response = format_response(full_response)
-
-    # Step 8: Detect the language of the response
+    
     try:
         detected_language = detect(formatted_response)  # Detect language (e.g., 'en', 'ar', 'fr')
     except LangDetectException:
-        detected_language = "unknown"  # Fallback if language detection fails
-
-    # Step 9: Update session history if session_id is provided
+        detected_language = "unknown"          
+    # Step 8: Update session history if session_id is provided
     if session_id and session_id in sessions:
         current_session = sessions[session_id]
         current_session.messages.append(ChatMessage(role="user", content=prompt, timestamp=datetime.now()))
@@ -293,11 +354,12 @@ async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_setti
     Retrieve relevant chunks from the vector database based on the user's prompt.
     """
     try:
+        print("Retrieving relevant chunks from collection:", collection_name)
         # Get the vector collection
         collection = get_vector_collection(collection_name)
         # Fetch user-specific settings
         # Query the collection for relevant chunks
-        results = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5))
+        results = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5), where={"deactivated": False} )
         relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
         
         return relevant_chunks

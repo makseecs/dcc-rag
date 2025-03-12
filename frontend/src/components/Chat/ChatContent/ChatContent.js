@@ -8,6 +8,7 @@ import {
   Select,
   Popconfirm,
   message,
+  Switch,
 } from "antd";
 import {
   PaperClipOutlined,
@@ -207,6 +208,22 @@ const ChatContent = ({ chat }) => {
       default:
         return "llama.png";
     }
+}
+  const handleToggleDeactivate = async (docId, deactivated) => {
+    try {
+      const token = localStorage.getItem("token");
+      await documentApi.deactivateDocument(token, docId, deactivated);
+      message.success(
+        `Document ${deactivated ? "deactivated" : "activated"} successfully.`
+      );
+      fetchDocumentsForChat(chat.chat_id);
+    } catch (error) {
+      console.error(
+        "Failed to toggle document status:",
+        error.response?.data || error.message
+      );
+      message.error("Failed to update document status.");
+    }
   };
   return (
     <>
@@ -348,40 +365,50 @@ const ChatContent = ({ chat }) => {
                     padding: "10px",
                   }}
                 >
-                  <span>
-                    <FilePdfOutlined
-                      style={{ marginRight: "8px", color: "#666" }}
-                    />
-                    {doc.name}
-                  </span>
-                  <Popconfirm
-                    title="Are you sure to remove this document?"
-                    onConfirm={async () => {
-                      try {
-                        const token = localStorage.getItem("token");
-                        await documentApi.removeKnowledgeBaseFromChat(
-                          token,
-                          doc.kb_id,
-                          chat.chat_id
-                        );
-                        message.success("Document removed successfully.");
-                        fetchDocumentsForChat(chat.chat_id);
-                      } catch (error) {
-                        message.error("Failed to remove document.");
+                <Switch
+                      checked={!doc.deactivated} // Active means not deactivated
+                      onChange={(checked) =>
+                        handleToggleDeactivate(doc.kb_id, !checked)
                       }
+                    />
+                  <div style={{ marginLeft: "10px" }}>
+                    {doc.name} ({doc.file_name})
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "10px",
                     }}
-                    okText="Yes"
-                    cancelText="No"
                   >
-                    <Button type="icon">
-                      <DeleteOutlined
-                        className="trash-icon"
-                        style={{
-                          color: "#ff4d4f",
-                        }}
-                      />
-                    </Button>
-                  </Popconfirm>
+                   
+                    <Popconfirm
+                      title="Are you sure to remove this document?"
+                      onConfirm={async () => {
+                        try {
+                          const token = localStorage.getItem("token");
+                          await documentApi.removeKnowledgeBaseFromChat(
+                            token,
+                            doc.kb_id,
+                            chat.chat_id
+                          );
+                          message.success("Document removed successfully.");
+                          fetchDocumentsForChat(chat.chat_id);
+                        } catch (error) {
+                          message.error("Failed to remove document.");
+                        }
+                      }}
+                      okText="Yes"
+                      cancelText="No"
+                    >
+                      <Button type="icon">
+                        <DeleteOutlined
+                          className="trash-icon"
+                          style={{ color: "#ff4d4f" }}
+                        />
+                      </Button>
+                    </Popconfirm>
+                  </div>
                 </List.Item>
               )}
             />
@@ -406,7 +433,9 @@ const ChatContent = ({ chat }) => {
               />
             </div>
           </div>
-        ) : null}
+        ) : (
+          <div>No documents uploaded for this chat.</div>
+        )}
       </div>
     </>
   );

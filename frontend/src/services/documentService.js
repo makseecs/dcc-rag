@@ -12,6 +12,12 @@ export const documentApi = {
       headers: { Authorization: `Bearer ${token}` },
     });
   },
+  deactivateDocument: (token, kb_id, deactivate) => {
+    return apiUrl.delete("/knowledge_base/knowledge-bases/deactivate", {
+      data: { deactivate, kb_id },
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
   fetchDocumentsForChat: (token, chatId) => {
     return apiUrl.get(`/knowledge_base/knowledge-bases/chat/${chatId}`, {
       headers: { Authorization: `Bearer ${token}` },

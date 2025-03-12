@@ -2,6 +2,7 @@
 
 
 from typing import List
+from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status, Header, Form, Query
 from app.core.config import db
@@ -11,12 +12,15 @@ from app.core.services.knowledge_base_service import (
     remove_knowledge_base_from_chat,
     upload_document,
     get_user_knowledge_bases,
-    share_knowledge_base_with_chat,
+    toggle_knowledge_base,
 )
 from app.core.services.auth_service import verify_token
 
 router = APIRouter(tags=["Knowledge Base"])
-
+class ToggleDeactivateRequest(BaseModel):
+    kb_id: str
+    deactivate: bool
+     
 @router.post("/knowledge-bases/upload", response_model=dict)
 async def upload_document_endpoint(
     file: UploadFile = File(...),
@@ -67,10 +71,9 @@ async def get_user_knowledge_bases_endpoint(authorization: str = Header(None)):
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
-@router.post("/knowledge-bases/{kb_id}/share", response_model=dict)
+@router.delete("/knowledge-bases/deactivate", response_model=dict)
 async def share_knowledge_base_endpoint(
-    kb_id: str,
-    chat_id: str,
+    request: ToggleDeactivateRequest,
     authorization: str = Header(None)
 ):
     """
@@ -85,7 +88,7 @@ async def share_knowledge_base_endpoint(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
     
     try:
-        await share_knowledge_base_with_chat(user_id=user_id, kb_id=kb_id, chat_id=chat_id)
+        await toggle_knowledge_base(user_id=user_id, kb_id=request.kb_id, deactivate=request.deactivate)
         return {"message": "Knowledge base shared successfully"}
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -114,6 +117,7 @@ async def get_documents_for_chat(chat_id: str, authorization: str = Header(None)
             "name": doc["name"],
             "file_name": doc["file_name"],
             "created_at": doc["created_at"],
+            "deactivated": doc.get("deactivated", False)
         }
         for doc in documents
     ]

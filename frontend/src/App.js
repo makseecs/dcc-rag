@@ -19,7 +19,7 @@ import Login from "./components/Auth/Login/Login";
 import Signup from "./components/Auth/Signup/Signup";
 import ChatDashboard from "./components/Chat/ChatDashboard/ChatDashboard";
 import ProtectedRoute from "./routes/ProtectedRoutes";
-import './styles/App.css';
+import "./styles/App.css";
 const { Header, Content, Footer } = Layout;
 
 function App() {
@@ -50,7 +50,7 @@ function App() {
   }
 
   return (
-    <Layout style={{overflow: "hidden"}}>
+    <Layout style={{ overflow: "hidden" }}>
       {/* Header */}
       <Header style={{ display: "flex", alignItems: "center" }}>
         <div

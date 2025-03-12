@@ -9,11 +9,16 @@ import {
   InputNumber,
   Tooltip,
   message,
-  Input
+  Input,
 } from "antd";
-import { DeleteOutlined, InfoCircleOutlined } from "@ant-design/icons";
+import {
+  DeleteOutlined,
+  InfoCircleOutlined,
+  SettingOutlined,
+} from "@ant-design/icons";
 import api from "../../../services/api";
 import chatApi from "../../../services/chatService";
+import { PlusOutlined } from "@ant-design/icons"; // Add this to imports
 
 const { Text } = Typography;
 
@@ -121,14 +126,17 @@ const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
       <div
         style={{
           padding: "20px",
-          fontWeight: "bold",
+          fontWeight: "700",
           borderBottom: "1px solid #ddd",
+          fontSize: "14px",
+          paddingLeft: "25px",
         }}
       >
         Your Chats
       </div>
       <List
         dataSource={chats}
+        style={{ padding: "8px" }}
         renderItem={(chat) => (
           <List.Item
             onMouseEnter={(e) => {
@@ -143,13 +151,18 @@ const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
             style={{
               cursor: "pointer",
               padding: "10px",
+              borderRadius: "8px",
+              paddingLeft: "20px",
               backgroundColor:
                 selectedChat?.chat_id === chat.chat_id
-                  ? "#00152926"
+                  ? "rgb(0 21 42 / 9%)"
                   : "transparent",
               transition: "background-color 0.3s",
               position: "relative",
+              textTransform: "capitalize",
+              color: "rgb(23, 23, 23)",
             }}
+            //
           >
             {chat.title}
             <Popconfirm
@@ -177,13 +190,49 @@ const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
         type="primary"
         className="primary-btn"
         onClick={showNewChatModal}
-        style={{ margin: "20px" }}
+        icon={<PlusOutlined />}
+        style={{
+          margin: "20px",
+          width: "calc(100% - 40px)",
+          background: "rgb(237 246 255)",
+          color: "rgb(0 21 42)",
+          border: "none",
+          height: "48px",
+          borderRadius: "8px",
+          fontSize: "15px",
+          display: "flex",
+          alignItems: "center",
+          boxShadow: "none",
+          border: "1px solid rgb(0 21 42 / 20%)",
+        }}
       >
         New Chat
       </Button>
-      <Button onClick={showModal} style={{ margin: "20px" }}>
+      <Button
+        onClick={showModal}
+        style={{
+          margin: "0 20px 20px",
+          width: "calc(100% - 40px)",
+          position: "absolute",
+          bottom: "24px",
+          left: 0,
+        }}
+        icon={<SettingOutlined />}
+      >
         Advanced Settings
       </Button>
+      <div
+        style={{
+          position: "absolute",
+          bottom: "12px",
+          width: "100%",
+          textAlign: "center",
+          color: "#666",
+          fontSize: "14px",
+        }}
+      >
+        Powered By DCC
+      </div>
 
       {/* Advanced Settings Modal */}
       <Modal

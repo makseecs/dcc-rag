@@ -2,7 +2,6 @@
   font-family: Arial, sans-serif;
   max-width: 800px;
   margin: 0 auto;
-  padding: 20px;
   text-align: start; /* Ensures alignment works for both LTR and RTL */
 }
 
@@ -45,8 +44,9 @@
 
 .markdown-container p {
   color: #666;
-  line-height: 1.6;
-  margin-bottom: 15px;
+  line-height: 1.4;
+  margin-bottom: 10px;
+  font-size: 16px;
 }
 
 .markdown-container strong {

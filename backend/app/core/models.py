@@ -62,4 +62,4 @@ class KnowledgeBase(BaseModel):
     content: str
     file_name: str
     created_at: datetime = datetime.utcnow()
-    deactivate: bool = False
+    deactivated: bool = False

@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     TEMPERATURE: float = 0.7
     TOP_P: float = 0.9
     TOP_K: int = 0
-    MODEL_NAME: str = "qwen2.5:7b"
+    MODEL_NAME: str = "llama3.1"
     LLM_URL_EMBEDDINGS: str = "http://192.168.1.149:11434/api/embeddings"
     OLLAMA_URL: str = "http://192.168.1.149:11434"
     EMBEDDING_MODEL: str = "nomic-embed-text:latest"

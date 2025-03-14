@@ -277,16 +277,16 @@ const ChatContent = ({ chat }) => {
                     style={{
                       backgroundColor:
                         msg.role === "user" ? "#d1e7fd" : "#f5f5f5",
-                      padding: "10px 15px",
+                      padding: "5px 15px",
                       borderRadius: "16px",
                       maxWidth: "80%",
                       boxShadow: "0 2px 4px rgba(0, 0, 0, 0.1)",
                       wordBreak: "break-word",
                     }}
                   >
-                    <strong>
+                    {/* <strong>
                       {msg.role === "user" ? "You:" : "Assistant:"}
-                    </strong>{" "}
+                    </strong>{" "} */}
                     <MarkdownViewer content={msg.content} isRTL={isRTL} />
                   </div>
                 </div>
@@ -372,7 +372,7 @@ const ChatContent = ({ chat }) => {
                       }
                     />
                   <div style={{ marginLeft: "10px" }}>
-                    {doc.name} ({doc.file_name})
+                    {doc.name}
                   </div>
                   <div
                     style={{

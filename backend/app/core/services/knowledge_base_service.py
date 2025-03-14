@@ -11,7 +11,6 @@ from langchain_community.document_loaders import PyMuPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 from langchain_ollama import OllamaEmbeddings
-from langchain_redis import RedisConfig, RedisVectorStore
 from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
 from chromadb import PersistentClient
 from bson import ObjectId
@@ -84,6 +83,10 @@ async def toggle_knowledge_base(user_id: str, kb_id: str, deactivate: bool = Tru
         {"_id": ObjectId(kb_id)},
         {"$set": {"deactivated": deactivate}}
     )
+    chat_id = kb["chat_id"]
+    collection_name = f"chat_{chat_id}"  
+    update_collection_deactivation(collection_name, deactivate)
+
     
 async def get_user_knowledge_bases(user_id: str) -> list:
     """
@@ -160,10 +163,10 @@ def process_and_split_document(file_content: bytes, file_name: str) -> List[Docu
     finally:
         os.unlink(temp_file_path)
 
-
 def embed_and_store_chunks(splits: List[Document], collection_name: str):
     """
     Embed the document chunks and store them in a vector database.
+    Include a 'deactivated' field in the metadata for future filtering.
     """
     # Initialize embeddings and vector store
     ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
@@ -176,12 +179,18 @@ def embed_and_store_chunks(splits: List[Document], collection_name: str):
 
     # Prepare data for upsert
     documents = [split.page_content for split in splits]
-    metadatas = [split.metadata for split in splits]
-    ids = [f"{split.metadata['file_name']}_{i}" for i, split in enumerate(splits)]  
-   
+    
+    # Add 'deactivated: False' to each chunk's metadata
+    metadatas = [
+        {**split.metadata, "deactivated": False}  # Default to False
+        for split in splits
+    ]
+    
+    # Generate unique IDs for each chunk
+    ids = [f"{split.metadata['file_name']}_{i}" for i, split in enumerate(splits)]
+
     # Upsert chunks into the collection
     collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
-
 
 async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_id: str) -> List[str]:
     """
@@ -216,7 +225,52 @@ def get_vector_collection(collection_name: str):
         metadata={"hnsw:space": "cosine"}
     )
 
+def update_collection_deactivation(collection_name: str, deactivated: bool):
+    """
+    Deactivate all chunks in a specific ChromaDB collection by setting the 'deactivated' field to True or False.
+    """
+    # Initialize the ChromaDB client
+    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
 
+    # Get the collection
+    collection = chroma_client.get_collection(name=collection_name)
+
+    if not collection:
+        raise ValueError(f"Collection '{collection_name}' not found.")
+
+    try:
+        # Fetch all chunks (documents, embeddings, and metadata) from the collection
+        all_data = collection.get(include=["documents", "embeddings", "metadatas"])
+
+        # Extract the data
+        ids = all_data["ids"]  # IDs are always returned by default
+        documents = all_data["documents"]
+        embeddings = all_data["embeddings"]
+        metadatas = all_data["metadatas"]
+
+        # Update the 'deactivated' field in the metadata for each chunk
+        updated_metadatas = [
+            {**meta, "deactivated": deactivated}  # Set 'deactivated' to True or False
+            for meta in metadatas
+        ]
+
+        # Clear the existing collection data
+        collection.delete(ids=ids)
+
+        # Re-upsert the updated chunks back into the collection
+        collection.upsert(
+            ids=ids,
+            documents=documents,
+            embeddings=embeddings,
+            metadatas=updated_metadatas
+        )
+
+        print(f"All chunks in collection '{collection_name}' have been {'deactivated' if deactivated else 'activated'}.")
+
+    except Exception as e:
+        print(f"Error deactivating chunks in collection '{collection_name}': {str(e)}")
+        raise
+        
 async def generate_response_with_rag(chat_id: str, prompt: str, user_id: str) -> str:
     """
     Generate a response using RAG (Retrieval-Augmented Generation).

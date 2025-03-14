@@ -178,8 +178,9 @@ def re_rank_cross_encoders(prompt: str, documents: List[str]) -> Tuple[str, List
 
 
 class Generate:
-    def __init__(self, prompt: str):
+    def __init__(self, prompt: str, model_name: dict):
         self.prompt = prompt
+        self.model_name = model_name
 
     def call_ollama(self, user_input: Optional[Union[str, List[str], List[dict[str, str]]]] = None) -> str:
         """Sends a request to the Ollama API and returns the response."""
@@ -198,9 +199,9 @@ class Generate:
             messages = [{"role": "system", "content": self.prompt}]
             if user_input and isinstance(user_input, str) and user_input.strip():
                 messages.append({"role": "user", "content": user_input.strip()})
-            
+                
         payload = {
-            "model": settings.MODEL_NAME,
+            "model": self.model_name or settings.MODEL_NAME,
             "stream": False,  # Disable streaming to get the full response
             "messages": messages,
         }
@@ -292,10 +293,6 @@ async def call_llm(
         rag_results = []
     # Use RAG results as context if available; otherwise, fallback to full knowledge base content
 
-    #print(f"RAG Results: {rag_results}")
-    # reranked_rag = reranker(prompt,rag_results)
-    #print(f"Reranked RAG: {reranked_rag}")
-    # rag_results = reranked_rag
     context = "\n".join(rag_results) if rag_results else kb_content
     
     messages: List[dict[str, str]] = []
@@ -326,7 +323,7 @@ async def call_llm(
     print(f"tokens after = {tokens}")
 
     print("now calling ollama for chat")
-    gen1 = Generate(system_prompt)
+    gen1 = Generate(system_prompt, chat["llm_model_name"])
     full_response = gen1.call_ollama(messages)
 
     formatted_response = format_response(full_response)
@@ -352,17 +349,33 @@ async def call_llm(
 async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_settings: dict) -> List[str]:
     """
     Retrieve relevant chunks from the vector database based on the user's prompt.
+    Exclude chunks where 'deactivated' is True in the metadata.
     """
     try:
         print("Retrieving relevant chunks from collection:", collection_name)
         # Get the vector collection
         collection = get_vector_collection(collection_name)
         # Fetch user-specific settings
-        # Query the collection for relevant chunks
-        results = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5), where={"deactivated": False} )
-        relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
+        top_n_results = user_settings.get("TOP_N_RESULTS", 5)
         
-        return relevant_chunks
+        # Query the collection for relevant chunks
+        results = collection.query(
+            query_texts=[prompt],
+            n_results=top_n_results,
+            include=["documents", "metadatas"]  # Include metadata to filter deactivated chunks
+        )
+        
+        # Extract the list of relevant chunks and their metadata
+        documents = results.get("documents", [[]])[0]
+        metadatas = results.get("metadatas", [[]])[0]
+        
+        # Filter out chunks where 'deactivated' is True
+        filtered_chunks = [
+            doc for doc, meta in zip(documents, metadatas)
+            if not meta.get("deactivated", False)  # Only include chunks with deactivated: False
+        ]
+        
+        return filtered_chunks
     
     except Exception as e:
         print(f"Error retrieving relevant chunks: {str(e)}")

@@ -83,31 +83,10 @@ async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: st
     user_message = ChatMessage(role=role, content=content, timestamp=datetime.utcnow()).dict()
     chat_history.append(user_message)
 
-    # Query the knowledge base for relevant context
-    collection_name = f"chat_{chat_id}"  # Collection name tied to the chat
-    print("calling llm for embedding")
-    try:
-        query_results = await query_collection(prompt=content, collection_name=collection_name, user_id=user_id)
-        relevant_chunks = query_results.get("results", [])  # Safely extract the results
-    except Exception as e:
-        print(f"Error querying knowledge base: {str(e)}")
-    relevant_chunks = []
-
-    # Format the retrieved context into a single string
-    context = "\n".join(relevant_chunks) if relevant_chunks else None
-
-    # Prepare the prompt for the LLM
-    if context:
-        augmented_prompt = f"Context: {context}\n\nQuestion: {content}"
-    else:
-        augmented_prompt = content  # Fallback to just the user's question if no context is found
-
-    # Send the message to the LLM and get the response
-
-    print("embeddings fetched: ",context)
     try:
         llm_res = await call_llm(
-            prompt=augmented_prompt,  # Use the augmented prompt with context
+            prompt=content,  # Use the augmented prompt with context
+            # prompt=augmented_prompt,  # Use the augmented prompt with context
             chat_id=chat_id,
             chat_history=chat_history,
             session_id=str(chat["_id"])

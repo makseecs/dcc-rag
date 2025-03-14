@@ -1,8 +1,10 @@
+import base64
 import os
 import tempfile
 from datetime import datetime
 from typing import List
-
+import aiohttp
+import requests
 from app.core.models import KnowledgeBase
 from app.core.config import db, settings
 from app.core.services.llm_services import call_llm, get_user_chat_settings
@@ -14,11 +16,14 @@ from langchain_ollama import OllamaEmbeddings
 from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
 from chromadb import PersistentClient
 from bson import ObjectId
+from langdetect import detect  # Library for language detection
 
 
 async def upload_document(user_id: str, file_name: str, file_content: bytes, chat_id: str) -> dict:
     """
     Process and store the uploaded document as a knowledge base.
+    Supports PDF, TXT, and image files (using OCR for images).
+    Detects if the PDF content is Arabic and calls OCR; otherwise, uses PyMuPDFLoader for English.
     """
     # Create a temporary file to store the uploaded content
     with tempfile.NamedTemporaryFile(delete=False, suffix=f".{file_name.split('.')[-1]}") as temp_file:
@@ -26,13 +31,81 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
         temp_file_path = temp_file.name
 
     try:
-        # Extract text from the document based on file type
-        if file_name.endswith(".pdf"):
+        # Check if the file is an image
+        if file_name.lower().endswith((".png", ".jpg", ".jpeg")):
+            # Prepare base64-encoded data for the OCR API
+            base64_content = base64.b64encode(file_content).decode("utf-8")
+            payload = {
+                "filename": file_name,
+                "file": base64_content
+            }
+
+            # Perform OCR on the image by calling the API
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    "http://192.168.1.158:3535/extract",
+                    json=payload,
+                    headers={"Content-Type": "application/json"}
+                ) as response:
+                    print("response: ", response)
+                    if response.status != 200:
+                        error_text = await response.text()
+                        raise ValueError(f"OCR extraction failed: {error_text}")
+                    ocr_result = await response.text()  # OCR result in .md format
+
+            # Write the OCR result to a temporary .md file
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".md") as md_temp_file:
+                md_temp_file.write(ocr_result.encode("utf-8"))
+                md_temp_file_path = md_temp_file.name
+
+            # Load the OCR result as a text document
+            loader = TextLoader(md_temp_file_path)
+
+        elif file_name.endswith(".pdf"):
+            # Load the PDF document using PyMuPDFLoader to extract text
             loader = PyMuPDFLoader(temp_file_path)
+            documents = loader.load()
+
+            # Detect the language of the extracted text
+            combined_text = "\n".join([doc.page_content for doc in documents])
+            detected_language = detect(combined_text)
+
+            if detected_language == "ar":
+                # If the content is in Arabic, call the OCR server
+                base64_content = base64.b64encode(file_content).decode("utf-8")
+                payload = {
+                    "filename": file_name,
+                    "file": base64_content
+                }
+
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        "http://192.168.1.158:3535/convert_and_extract",
+                        json=payload,
+                        headers={"Content-Type": "application/json"}
+                    ) as response:
+                        print("response: ", response)
+                        if response.status != 200:
+                            error_text = await response.text()
+                            raise ValueError(f"OCR extraction failed: {error_text}")
+                        ocr_result = await response.text()  # OCR result in .md format
+
+                # Write the OCR result to a temporary .md file
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".md") as md_temp_file:
+                    md_temp_file.write(ocr_result.encode("utf-8"))
+                    md_temp_file_path = md_temp_file.name
+
+                # Load the OCR result as a text document
+                loader = TextLoader(md_temp_file_path)
+            else:
+                # If the content is in English, proceed with the extracted text
+                pass  # No action needed, `loader` already contains the extracted text
+
         elif file_name.endswith(".txt"):
+            # Load the TXT document
             loader = TextLoader(temp_file_path)
         else:
-            raise ValueError("Unsupported file format. Only PDF and TXT files are allowed.")
+            raise ValueError("Unsupported file format. Only PDF, TXT, PNG, JPG, and JPEG files are allowed.")
 
         # Load and split the document
         documents = loader.load()
@@ -66,10 +139,12 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
         return {"kb_id": str(result.inserted_id)}
 
     finally:
-        # Clean up the temporary file
+        # Clean up temporary files
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
-
+        if "md_temp_file_path" in locals() and os.path.exists(md_temp_file_path):
+            os.unlink(md_temp_file_path)
+                
 async def toggle_knowledge_base(user_id: str, kb_id: str, deactivate: bool = True):
     """
     Deactivate or activate a knowledge base.

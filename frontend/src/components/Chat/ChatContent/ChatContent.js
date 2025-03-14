@@ -21,6 +21,7 @@ import documentApi from "../../../services/documentService";
 
 import "./ChatContent.css";
 import api from "../../../services/api";
+import { OCRProcessingModal } from "../../OcrProcessingModal/OcrProcessingModal";
 
 const { Option } = Select;
 const ChatContent = ({ chat }) => {
@@ -208,7 +209,7 @@ const ChatContent = ({ chat }) => {
       default:
         return "llama.png";
     }
-}
+  };
   const handleToggleDeactivate = async (docId, deactivated) => {
     try {
       const token = localStorage.getItem("token");
@@ -365,15 +366,13 @@ const ChatContent = ({ chat }) => {
                     padding: "10px",
                   }}
                 >
-                <Switch
-                      checked={!doc.deactivated} // Active means not deactivated
-                      onChange={(checked) =>
-                        handleToggleDeactivate(doc.kb_id, !checked)
-                      }
-                    />
-                  <div style={{ marginLeft: "10px" }}>
-                    {doc.name}
-                  </div>
+                  <Switch
+                    checked={!doc.deactivated} // Active means not deactivated
+                    onChange={(checked) =>
+                      handleToggleDeactivate(doc.kb_id, !checked)
+                    }
+                  />
+                  <div style={{ marginLeft: "10px" }}>{doc.name}</div>
                   <div
                     style={{
                       display: "flex",
@@ -381,7 +380,6 @@ const ChatContent = ({ chat }) => {
                       gap: "10px",
                     }}
                   >
-                   
                     <Popconfirm
                       title="Are you sure to remove this document?"
                       onConfirm={async () => {
@@ -437,6 +435,9 @@ const ChatContent = ({ chat }) => {
           <div>No documents uploaded for this chat.</div>
         )}
       </div>
+      <OCRProcessingModal
+        visible={docLoading}
+      />
     </>
   );
 };

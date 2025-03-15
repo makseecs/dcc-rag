@@ -331,21 +331,16 @@ const ChatContent = ({ chat, fetchChats }) => {
           {/* Message Input */}
           <form
             onSubmit={handleMessageSubmit}
-            style={{ display: "flex", gap: "10px", alignItems: "center" }}
+            style={{
+              display: "flex",
+              gap: "10px",
+              alignItems: "center",
+              padding: "10px",
+              background: "white",
+              borderRadius: "100px",
+              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.1)",
+            }}
           >
-            <div className="input-container">
-              <Input
-                value={messageInput}
-                onChange={(e) => setMessageInput(e.target.value)}
-                placeholder="Type your message here..."
-                style={{
-                  flex: 1,
-                  padding: "10px",
-                  borderRadius: "4px",
-                  border: "1px solid #ddd",
-                }}
-              />
-            </div>
             <Upload
               beforeUpload={(file) => {
                 handleFileUpload(file);
@@ -354,20 +349,51 @@ const ChatContent = ({ chat, fetchChats }) => {
               showUploadList={false}
             >
               <Button
-                className="primary-btn-outline"
+                type="text"
                 icon={<PaperClipOutlined />}
-                loading={docLoading}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  padding: "4px 8px",
+                  display: "flex",
+                  alignItems: "center",
+                  fontSize: "20px",
+                }}
               >
-                Attach
+                +
               </Button>
             </Upload>
+            <Input
+              value={messageInput}
+              onChange={(e) => setMessageInput(e.target.value)}
+              placeholder="Ask anything"
+              style={{
+                border: "none",
+                padding: "8px",
+                flex: 1,
+                boxShadow: "none",
+              }}
+              onPressEnter={(e) => {
+                e.preventDefault();
+                handleMessageSubmit(e);
+              }}
+            />
             <Button
-              className="primary-btn"
               type="primary"
               htmlType="submit"
               loading={loading}
+              style={{
+                borderRadius: "50%",
+                width: "32px",
+                height: "32px",
+                padding: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                minWidth: "unset",
+              }}
             >
-              Send
+              {!loading && `→`}
             </Button>
           </form>
         </div>

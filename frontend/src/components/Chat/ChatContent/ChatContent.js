@@ -449,7 +449,7 @@ const ChatContent = ({ chat, fetchChats }) => {
               borderTop: "1px solid #eee",
               gap: "8px",
               border: "1px solid #aed1ff",
-              borderRadius: "10px",
+              borderRadius: "0 0 10px 10px",
               backgroundColor: " #ebf2f9",
             }}
           >

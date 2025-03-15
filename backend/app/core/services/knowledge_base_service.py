@@ -23,6 +23,11 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
     Supports PDF, TXT, DOC, DOCX, and image files (using OCR for images).
     Detects if the PDF content is Arabic and processes accordingly.
     """
+    
+
+    # Save the file to the server first
+    server_file_path = save_file_to_server(file_content, file_name, user_id)
+    
     processor = DocumentProcessor()
 
     # Create a temporary file to store the uploaded content
@@ -67,6 +72,7 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
         # Add metadata (e.g., file name) to each chunk
         for split in splits:
             split.metadata["file_name"] = file_name
+            split.metadata["server_path"] = server_file_path  # Add the server path to metadata
 
         # Embed and store chunks in the vector database
         collection_name = f"chat_{chat_id}"  # Collection tied to the chat
@@ -79,6 +85,7 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
             name=file_name,
             content="\n".join([split.page_content for split in splits]),
             file_name=file_name,
+            file_path=server_file_path,  # Store the server file path
             created_at=datetime.now(),
             shared_with_chats=[chat_id],  # Automatically share with the associated chat
             deactivated=False  # Default to False
@@ -315,3 +322,34 @@ async def generate_response_with_rag(chat_id: str, prompt: str, user_id: str) ->
         return response
     except Exception as e:
         raise ValueError(f"Failed to generate response: {str(e)}")
+
+
+def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> str:
+    """
+    Save the uploaded file to the server's filesystem under uploads/knowledge-base folder.
+    
+    Args:
+        file_content: The binary content of the file
+        file_name: The name of the file
+        user_id: The ID of the user uploading the file
+        
+    Returns:
+        str: The path where the file was saved
+    """
+    
+
+    # Create the directory structure if it doesn't exist
+    upload_dir = os.path.join(settings.BASE_DIR,"uploads", "knowledge-base")
+   
+    os.makedirs(upload_dir, exist_ok=True)
+    
+    # Generate a unique filename to avoid overwriting existing files
+    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    unique_filename = f"{timestamp}_{file_name}"
+    file_path = os.path.join(upload_dir, unique_filename)
+    
+    # Save the file
+    with open(file_path, "wb") as f:
+        f.write(file_content)
+    
+    return file_path

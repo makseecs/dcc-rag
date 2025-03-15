@@ -116,6 +116,7 @@ async def get_documents_for_chat(chat_id: str, authorization: str = Header(None)
             "kb_id": str(doc["_id"]),
             "name": doc["name"],
             "file_name": doc["file_name"],
+             "file_path": doc["file_path"],
             "created_at": doc["created_at"],
             "deactivated": doc.get("deactivated", False)
         }

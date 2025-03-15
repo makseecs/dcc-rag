@@ -61,5 +61,6 @@ class KnowledgeBase(BaseModel):
     name: str
     content: str
     file_name: str
+    file_path: str
     created_at: datetime = datetime.utcnow()
     deactivated: bool = False

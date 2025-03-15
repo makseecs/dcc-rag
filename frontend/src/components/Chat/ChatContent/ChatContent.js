@@ -38,7 +38,7 @@ const ChatContent = ({ chat, fetchChats }) => {
   const chatContainerRef = useRef(null);
   const [llmModel, setLlmModel] = useState("llama3.1");
 
-  const { Title } = Typography;
+  const { Title, Text } = Typography;
   const [loadingStates, setLoadingStates] = useState(false);
   // Fetch chat history and documents
   useEffect(() => {
@@ -435,17 +435,6 @@ const ChatContent = ({ chat, fetchChats }) => {
                 }}
               >
                 Uploaded Documents
-                <Upload
-                  beforeUpload={(file) => {
-                    handleFileUpload(file);
-                    return false;
-                  }}
-                  showUploadList={false}
-                >
-                  <Button icon={<FileAddOutlined />} size={"middle"} ghost>
-                    Add
-                  </Button>
-                </Upload>
               </div>
             }
             dataSource={documents}
@@ -511,44 +500,55 @@ const ChatContent = ({ chat, fetchChats }) => {
             )}
           />
 
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "16px",
-              borderTop: "1px solid #eee",
-              gap: "8px",
-              border: "1px solid #aed1ff",
-              borderRadius: "0 0 10px 10px",
-              backgroundColor: " #ebf2f9",
-            }}
-          >
-            <Title level={5} style={{ marginTop: 0 }}>
-              Select LLM Model
-            </Title>
-            <div>
-              <Select
-                className="select-box"
-                defaultValue={llmModel}
-                onChange={handleModelChange}
-                style={{ position: "relative", top: 0 }}
-              >
-                {llmModels.map((option) => (
-                  <Option key={option} value={option}>
-                    {option}
-                  </Option>
-                ))}
-              </Select>
-              <img
-                src={`/images/${getLogo()}`}
-                alt="Qwen Logo"
-                style={{
-                  width: "auto",
-                  height: "24px",
-                }}
-              />
+          <div>
+            <Text
+              style={{
+                display: "flex",
+                justifyContent: "center",
+                marginBottom: "10px",
+              }}
+            >
+              Drag and drop file here or click to upload
+            </Text>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "16px",
+                borderTop: "1px solid #eee",
+                gap: "8px",
+                border: "1px solid #aed1ff",
+                borderRadius: "0 0 10px 10px",
+                backgroundColor: " #ebf2f9",
+              }}
+            >
+              <Title level={5} style={{ marginTop: 0 }}>
+                Select LLM Model
+              </Title>
+              <div>
+                <Select
+                  className="select-box"
+                  defaultValue={llmModel}
+                  onChange={handleModelChange}
+                  style={{ position: "relative", top: 0 }}
+                >
+                  {llmModels.map((option) => (
+                    <Option key={option} value={option}>
+                      {option}
+                    </Option>
+                  ))}
+                </Select>
+                <img
+                  src={`/images/${getLogo()}`}
+                  alt="Qwen Logo"
+                  style={{
+                    width: "auto",
+                    height: "24px",
+                  }}
+                />
+              </div>
             </div>
           </div>
         </div>

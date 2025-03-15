@@ -9,6 +9,7 @@ import {
   Popconfirm,
   message,
   Switch,
+  Spin,
 } from "antd";
 import {
   PaperClipOutlined,
@@ -35,6 +36,7 @@ const ChatContent = ({ chat }) => {
   const [documents, setDocuments] = useState([]);
   const chatContainerRef = useRef(null);
   const [llmModel, setLlmModel] = useState("llama3.1");
+  const [loadingStates, setLoadingStates] = useState(false);
   // Fetch chat history and documents
   useEffect(() => {
     fetchChatHistory(chat.chat_id);
@@ -211,6 +213,7 @@ const ChatContent = ({ chat }) => {
     }
   };
   const handleToggleDeactivate = async (docId, deactivated) => {
+    setLoadingStates((prev) => ({ ...prev, [docId]: true }));
     try {
       const token = localStorage.getItem("token");
       await documentApi.deactivateDocument(token, docId, deactivated);
@@ -218,12 +221,14 @@ const ChatContent = ({ chat }) => {
         `Document ${deactivated ? "deactivated" : "activated"} successfully.`
       );
       fetchDocumentsForChat(chat.chat_id);
+      setLoadingStates((prev) => ({ ...prev, [docId]: false }));
     } catch (error) {
       console.error(
         "Failed to toggle document status:",
         error.response?.data || error.message
       );
       message.error("Failed to update document status.");
+      setLoadingStates((prev) => ({ ...prev, [docId]: false }));
     }
   };
   return (
@@ -366,12 +371,12 @@ const ChatContent = ({ chat }) => {
                     padding: "10px",
                   }}
                 >
-                  <Switch
+                  {!loadingStates[doc.kb_id] ? (<Switch
                     checked={!doc.deactivated} // Active means not deactivated
                     onChange={(checked) =>
                       handleToggleDeactivate(doc.kb_id, !checked)
                     }
-                  />
+                  />): <Spin spinning={true} tip="Deactivating..." size="medium" style={{ width: 44 }} />}
                   <div style={{ marginLeft: "10px" }}>{doc.name}</div>
                   <div
                     style={{
@@ -435,9 +440,7 @@ const ChatContent = ({ chat }) => {
           <div>No documents uploaded for this chat.</div>
         )}
       </div>
-      <OCRProcessingModal
-        visible={docLoading}
-      />
+      <OCRProcessingModal visible={docLoading} />
     </>
   );
 };

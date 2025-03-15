@@ -448,9 +448,14 @@ const ChatContent = ({ chat, fetchChats }) => {
               padding: "16px",
               borderTop: "1px solid #eee",
               gap: "8px",
+              border: "1px solid #aed1ff",
+              borderRadius: "10px",
+              backgroundColor: " #ebf2f9",
             }}
           >
-            <Title level={5}>Select LLM Model</Title>
+            <Title level={5} style={{ marginTop: 0 }}>
+              Select LLM Model
+            </Title>
             <div>
               <Select
                 className="select-box"

@@ -5,6 +5,7 @@ from app.core.config import db
 from app.core.services.llm_services import call_llm, query_collection
 from app.core.config import settings
 from bson import ObjectId
+from typing import Optional
 
 
 # Chat Management Services
@@ -12,7 +13,7 @@ async def create_chat(user_id: str, title: str) -> dict:
     """
     Create a new chat for a specific user.
     """
-    chat_data = Chat(user_id=user_id, title=title, llm_model_name=settings.MODEL_NAME, messages=[], created_at=datetime.utcnow()).dict()
+    chat_data = Chat(user_id=user_id, title=title , llm_model_name=settings.MODEL_NAME, messages=[], created_at=datetime.utcnow()).dict()
     result = await db.chats.insert_one(chat_data)
     return {"chat_id": str(result.inserted_id), "message": "Chat created successfully"}
 
@@ -65,7 +66,7 @@ async def get_chat_history(chat_id: str, user_id: str) -> list:
     # Return the messages field (chat history)
     return chat
 
-async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: str) -> dict:
+async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: str,title: Optional[str] = None) -> dict:
     """
     Add a message to a specific chat, query the knowledge base for context, send it to the LLM,
     and save the LLM's response.
@@ -102,10 +103,21 @@ async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: st
     assistant_message = ChatMessage(role="assistant", content=llm_response, timestamp=datetime.utcnow()).dict()
     chat_history.append(assistant_message)
 
+    # Dynamically construct the update payload
+    update_payload = {
+        "$set": {
+            "messages": chat_history  # Always include the messages field
+        }
+    }
+
+    # Add the title field only if it exists
+    if title:
+        update_payload["$set"]["title"] = title
+        
     # Update the chat in the database with the new messages
     result = await db.chats.update_one(
         {"_id": ObjectId(chat_id)},
-        {"$set": {"messages": chat_history}}
+        update_payload
     )
 
     if result.modified_count == 0:

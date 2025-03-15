@@ -22,3 +22,5 @@ motor==3.7.0
 bcrypt==4.3.0
 pyjwt==2.10.1
 langdetect==1.0.9
+python-jose
+python-multipart

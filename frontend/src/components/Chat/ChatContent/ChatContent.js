@@ -400,7 +400,29 @@ const ChatContent = ({ chat, fetchChats }) => {
 
         {/* Uploaded Documents Section */}
 
-        <div className="documentContainer">
+        <div
+          className="documentContainer"
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.classList.add("drag-over");
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.classList.remove("drag-over");
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.classList.remove("drag-over");
+
+            const files = e.dataTransfer.files;
+            if (files && files.length > 0) {
+              handleFileUpload(files[0]);
+            }
+          }}
+        >
           <List
             style={{ padding: 0 }}
             header={
@@ -531,6 +553,7 @@ const ChatContent = ({ chat, fetchChats }) => {
           </div>
         </div>
       </div>
+
       <OCRProcessingModal visible={docLoading} />
     </>
   );

@@ -62,3 +62,29 @@
 .ant-select-dropdown {
     min-width: 150px;
 }
+/* Add these styles to your existing CSS file */
+.documentContainer {
+  position: relative;
+  transition: all 0.3s ease;
+}
+
+.documentContainer.drag-over {
+  background-color: rgba(174, 209, 255, 0.2);
+  border: 2px dashed #1890ff;
+  border-radius: 8px;
+}
+
+.documentContainer.drag-over::after {
+  content: "Drop file to upload";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: rgba(255, 255, 255, 0.9);
+  padding: 10px 15px;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  z-index: 10;
+  font-weight: 500;
+  color: #1890ff;
+}

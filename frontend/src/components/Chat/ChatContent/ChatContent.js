@@ -12,7 +12,11 @@ import {
   Typography,
   Spin,
 } from "antd";
-import { PaperClipOutlined, DeleteOutlined } from "@ant-design/icons";
+import {
+  PaperClipOutlined,
+  DeleteOutlined,
+  FileAddOutlined,
+} from "@ant-design/icons";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import chatApi from "../../../services/chatService";
 import documentApi from "../../../services/documentService";
@@ -373,7 +377,29 @@ const ChatContent = ({ chat, fetchChats }) => {
         <div className="documentContainer">
           <List
             style={{ padding: 0 }}
-            header={<div className="documentTitle">Uploaded Documents </div>}
+            header={
+              <div
+                className="documentTitle"
+                style={{
+                  display: "flex",
+                  justifyContent: "space-around",
+                  alignItems: "center",
+                }}
+              >
+                Uploaded Documents
+                <Upload
+                  beforeUpload={(file) => {
+                    handleFileUpload(file);
+                    return false;
+                  }}
+                  showUploadList={false}
+                >
+                  <Button icon={<FileAddOutlined />} size={"middle"} ghost>
+                    Add
+                  </Button>
+                </Upload>
+              </div>
+            }
             dataSource={documents}
             renderItem={(doc) => (
               <List.Item
@@ -383,12 +409,21 @@ const ChatContent = ({ chat, fetchChats }) => {
                   padding: "10px",
                 }}
               >
-                {!loadingStates[doc.kb_id] ? (<Switch
+                {!loadingStates[doc.kb_id] ? (
+                  <Switch
                     checked={!doc.deactivated} // Active means not deactivated
                     onChange={(checked) =>
                       handleToggleDeactivate(doc.kb_id, !checked)
                     }
-                  />): <Spin spinning={true} tip="Deactivating..." size="medium" style={{ width: 44 }} />}
+                  />
+                ) : (
+                  <Spin
+                    spinning={true}
+                    tip="Deactivating..."
+                    size="medium"
+                    style={{ width: 44 }}
+                  />
+                )}
                 <div style={{ marginLeft: "10px" }}>{doc.name}</div>
                 <div
                   style={{

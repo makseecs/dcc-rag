@@ -10,6 +10,7 @@ import {
   message,
   Switch,
   Typography,
+  Spin,
 } from "antd";
 import { PaperClipOutlined, DeleteOutlined } from "@ant-design/icons";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
@@ -34,6 +35,7 @@ const ChatContent = ({ chat, fetchChats }) => {
   const [llmModel, setLlmModel] = useState("llama3.1");
 
   const { Title } = Typography;
+  const [loadingStates, setLoadingStates] = useState(false);
   // Fetch chat history and documents
   useEffect(() => {
     fetchChatHistory(chat.chat_id);
@@ -235,6 +237,7 @@ const ChatContent = ({ chat, fetchChats }) => {
     }
   };
   const handleToggleDeactivate = async (docId, deactivated) => {
+    setLoadingStates((prev) => ({ ...prev, [docId]: true }));
     try {
       const token = localStorage.getItem("token");
       await documentApi.deactivateDocument(token, docId, deactivated);
@@ -242,12 +245,14 @@ const ChatContent = ({ chat, fetchChats }) => {
         `Document ${deactivated ? "deactivated" : "activated"} successfully.`
       );
       fetchDocumentsForChat(chat.chat_id);
+      setLoadingStates((prev) => ({ ...prev, [docId]: false }));
     } catch (error) {
       console.error(
         "Failed to toggle document status:",
         error.response?.data || error.message
       );
       message.error("Failed to update document status.");
+      setLoadingStates((prev) => ({ ...prev, [docId]: false }));
     }
   };
   return (
@@ -378,12 +383,12 @@ const ChatContent = ({ chat, fetchChats }) => {
                   padding: "10px",
                 }}
               >
-                <Switch
-                  checked={!doc.deactivated} // Active means not deactivated
-                  onChange={(checked) =>
-                    handleToggleDeactivate(doc.kb_id, !checked)
-                  }
-                />
+                {!loadingStates[doc.kb_id] ? (<Switch
+                    checked={!doc.deactivated} // Active means not deactivated
+                    onChange={(checked) =>
+                      handleToggleDeactivate(doc.kb_id, !checked)
+                    }
+                  />): <Spin spinning={true} tip="Deactivating..." size="medium" style={{ width: 44 }} />}
                 <div style={{ marginLeft: "10px" }}>{doc.name}</div>
                 <div
                   style={{

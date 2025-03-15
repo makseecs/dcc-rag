@@ -1,10 +1,12 @@
+import base64
 import io
+import os
+import aiohttp
 import tempfile
-import fitz  # PyMuPDF
-import pytesseract
 
-from PIL import Image
+from app.core.config import settings
 
+from langchain_community.document_loaders import PyMuPDFLoader
 from langdetect import detect
 from docx import Document as DocxDocument
 from camel_tools.utils.charmap import CharMapper
@@ -13,92 +15,87 @@ from camel_tools.utils.normalize import normalize_unicode
 
 class DocumentProcessor:
     def __init__(self):
-        pass
+        self.ocr_server_url = settings.OCR_URL or "http://192.168.1.158:3535"
+        
 
-    def process_image(self, file_content: bytes) -> str:
+    async def process_image(self, file_name: str, file_content: bytes) -> str:
         """
-        Perform OCR on an image file using Tesseract.
+        Perform OCR on an image file.
         """
+        base64_content = base64.b64encode(file_content).decode("utf-8")
+        payload = {"filename": file_name, "file": base64_content}
+
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f"{self.ocr_server_url}/extract",
+                json=payload,
+                headers={"Content-Type": "application/json"}
+            ) as response:
+                if response.status != 200:
+                    error_text = await response.text()
+                    raise ValueError(f"OCR extraction failed: {error_text}")
+                return await response.text()
+
+    async def process_pdf(self, file_name: str, file_content: bytes) -> str:
+        """
+        Process a PDF file. Detects language and performs OCR for Arabic content.
+        """
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temp_file:
+            temp_file.write(file_content)
+            temp_file_path = temp_file.name
+
         try:
-            image = Image.open(io.BytesIO(file_content))
-            ocr_text = pytesseract.image_to_string(image, lang="ara")
-            return self.process_arabic_text(ocr_text)
-        except Exception as e:
-            raise ValueError(f"Failed to process image: {str(e)}")
+            # Extract text using PyMuPDFLoader
+            loader = PyMuPDFLoader(temp_file_path)
+            documents = loader.load()
+            combined_text = "\n".join([doc.page_content for doc in documents])
 
-    def process_pdf(self, pdf_path: str) -> str:
-        """
-        Process a PDF file. Extracts text or performs OCR if needed.
-        """
+            # Detect language
+            detected_language = detect(combined_text)
 
-        pdf_document = fitz.open(pdf_path)
-        extracted_text = []
+            if detected_language == "ar":
+                # Perform OCR for Arabic content
+                base64_content = base64.b64encode(file_content).decode("utf-8")
+                payload = {"filename": file_name, "file": base64_content}
 
-        for page_num in range(len(pdf_document)):
-            page = pdf_document.load_page(page_num)
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        f"{self.ocr_server_url}/convert_and_extract",
+                        json=payload,
+                        headers={"Content-Type": "application/json"}
+                    ) as response:
+                        if response.status != 200:
+                            error_text = await response.text()
+                            raise ValueError(f"OCR extraction failed: {error_text}")
+                        ocr_result = await response.text()
 
-            # Extract images from the page
-            image_list = page.get_images(full=True)
-
-            if not image_list:
-                # No images found, extract embedded text directly
-                raw_text = page.get_text("text")
-                if raw_text.strip():
-                    processed_text = self.process_arabic_text(raw_text) if detect(raw_text) == "ar" else raw_text
-                    extracted_text.append(processed_text)
-                continue
-
-            # Process images if found
-            for img_index, img in enumerate(image_list):
-                xref = img[0]  # XREF of the image
-                base_image = pdf_document.extract_image(xref)
-                image_bytes = base_image["image"]
-
-                # Convert image bytes to a PIL Image
-                image = Image.open(io.BytesIO(image_bytes))
-
-                # Perform OCR on the image using Tesseract
-                ocr_text = pytesseract.image_to_string(image, lang="ara")
-
-                # Post-process the Arabic text using camel_tools
-                processed_text = self.process_arabic_text(ocr_text)
-
-                extracted_text.append(processed_text)
-
-        return "\n".join(extracted_text)
-
-    def process_docx_or_doc(self, file_path: str, file_name: str) -> str:
-        """
-        Extract text from DOCX or DOC files.
-        """
-        if file_name.lower().endswith(".docx"):
-            # Use python-docx to extract text from DOCX files
-            doc = DocxDocument(file_path)
-            paragraphs = [paragraph.text for paragraph in doc.paragraphs]
-            return "\n".join(paragraphs)
-        elif file_name.lower().endswith(".doc"):
-            # Convert DOC to text using unoconv or another tool
-            import subprocess
-            try:
-                # Convert .doc to .txt using unoconv
-                subprocess.run(["unoconv", "-f", "txt", file_path], check=True)
-                txt_file_path = file_path.replace(".doc", ".txt")
-
-                # Read the converted text file
-                with open(txt_file_path, "r", encoding="utf-8") as txt_file:
-                    return txt_file.read()
-            except Exception as e:
-                raise ValueError(f"Failed to process .doc file: {str(e)}")
+                # Preprocess Arabic text using camel_tools
+                processed_text = self.preprocess_arabic_text(ocr_result)
+                return processed_text
+            else:
+                # Return extracted text for English content
+                return combined_text
+        finally:
+            if os.path.exists(temp_file_path):
+                os.unlink(temp_file_path)
 
     def process_txt(self, file_content: bytes) -> str:
         """
         Process a plain text file.
         """
         return file_content.decode("utf-8")
-
-    def process_arabic_text(self, text: str) -> str:
+    
+    def save_to_temp_file(self, content: str, suffix: str = ".md") -> str:
         """
-        Process Arabic text using camel_tools:
+        Save content to a temporary file and return its path.
+        """
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+            temp_file.write(content.encode("utf-8"))
+            return temp_file.name
+        
+    def preprocess_arabic_text(self, text: str) -> str:
+        """
+        Preprocess Arabic text using camel_tools:
         - Normalize Unicode characters.
         - Remove diacritics.
         - Map characters to standard forms if needed.
@@ -112,5 +109,5 @@ class DocumentProcessor:
         # Optionally, map characters to standard forms (if needed)
         char_mapper = CharMapper.builtin_mapper("arclean")
         cleaned_text = char_mapper.map_string(dediacritized_text)
-        print("Clean text is", cleaned_text)
+
         return cleaned_text

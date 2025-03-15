@@ -26,8 +26,12 @@ class Settings(BaseSettings):
     # MongoDB Configuration
     MONGO_URI: str = os.getenv("MONGO_URI", "mongodb://localhost:27017")
     DATABASE_NAME: str = os.getenv("DATABASE_NAME", "rag_chat")
+    
     SECRET_KEY: str="your_secret_key_for_jwt"
+    
     LLL_MODELS: list = ["qwen2.5:7b","llama3.1","deepseek-r1:14b"]
+    
+    OCR_URL: str = "http://192.168.1.158:3535"
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

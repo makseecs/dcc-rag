@@ -11,11 +11,7 @@ import {
   Switch,
   Typography,
 } from "antd";
-import {
-  PaperClipOutlined,
-  DeleteOutlined,
-  FilePdfOutlined,
-} from "@ant-design/icons";
+import { PaperClipOutlined, DeleteOutlined } from "@ant-design/icons";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import chatApi from "../../../services/chatService";
 import documentApi from "../../../services/documentService";
@@ -340,18 +336,6 @@ const ChatContent = ({ chat, fetchChats }) => {
                   border: "1px solid #ddd",
                 }}
               />
-
-              <Select
-                className="select-box"
-                defaultValue={llmModel}
-                onChange={handleModelChange}
-              >
-                {llmModels.map((option) => (
-                  <Option key={option} value={option}>
-                    {option}
-                  </Option>
-                ))}
-              </Select>
             </div>
             <Upload
               beforeUpload={(file) => {
@@ -384,7 +368,7 @@ const ChatContent = ({ chat, fetchChats }) => {
         <div className="documentContainer">
           <List
             style={{ padding: 0 }}
-            header={<div className="documentTitle">Uploaded Documents</div>}
+            header={<div className="documentTitle">Uploaded Documents </div>}
             dataSource={documents}
             renderItem={(doc) => (
               <List.Item

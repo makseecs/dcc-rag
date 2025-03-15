@@ -12,7 +12,11 @@ import {
   Typography,
   Spin,
 } from "antd";
-import { PaperClipOutlined, DeleteOutlined } from "@ant-design/icons";
+import {
+  PaperClipOutlined,
+  DeleteOutlined,
+  FileAddOutlined,
+} from "@ant-design/icons";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import chatApi from "../../../services/chatService";
 import documentApi from "../../../services/documentService";
@@ -327,21 +331,16 @@ const ChatContent = ({ chat, fetchChats }) => {
           {/* Message Input */}
           <form
             onSubmit={handleMessageSubmit}
-            style={{ display: "flex", gap: "10px", alignItems: "center" }}
+            style={{
+              display: "flex",
+              gap: "10px",
+              alignItems: "center",
+              padding: "10px",
+              background: "white",
+              borderRadius: "100px",
+              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.1)",
+            }}
           >
-            <div className="input-container">
-              <Input
-                value={messageInput}
-                onChange={(e) => setMessageInput(e.target.value)}
-                placeholder="Type your message here..."
-                style={{
-                  flex: 1,
-                  padding: "10px",
-                  borderRadius: "4px",
-                  border: "1px solid #ddd",
-                }}
-              />
-            </div>
             <Upload
               beforeUpload={(file) => {
                 handleFileUpload(file);
@@ -350,20 +349,51 @@ const ChatContent = ({ chat, fetchChats }) => {
               showUploadList={false}
             >
               <Button
-                className="primary-btn-outline"
+                type="text"
                 icon={<PaperClipOutlined />}
-                loading={docLoading}
+                style={{
+                  border: "none",
+                  background: "transparent",
+                  padding: "4px 8px",
+                  display: "flex",
+                  alignItems: "center",
+                  fontSize: "20px",
+                }}
               >
-                Attach
+                +
               </Button>
             </Upload>
+            <Input
+              value={messageInput}
+              onChange={(e) => setMessageInput(e.target.value)}
+              placeholder="Ask anything"
+              style={{
+                border: "none",
+                padding: "8px",
+                flex: 1,
+                boxShadow: "none",
+              }}
+              onPressEnter={(e) => {
+                e.preventDefault();
+                handleMessageSubmit(e);
+              }}
+            />
             <Button
-              className="primary-btn"
               type="primary"
               htmlType="submit"
               loading={loading}
+              style={{
+                borderRadius: "50%",
+                width: "32px",
+                height: "32px",
+                padding: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                minWidth: "unset",
+              }}
             >
-              Send
+              {!loading && `→`}
             </Button>
           </form>
         </div>
@@ -373,7 +403,29 @@ const ChatContent = ({ chat, fetchChats }) => {
         <div className="documentContainer">
           <List
             style={{ padding: 0 }}
-            header={<div className="documentTitle">Uploaded Documents </div>}
+            header={
+              <div
+                className="documentTitle"
+                style={{
+                  display: "flex",
+                  justifyContent: "space-around",
+                  alignItems: "center",
+                }}
+              >
+                Uploaded Documents
+                <Upload
+                  beforeUpload={(file) => {
+                    handleFileUpload(file);
+                    return false;
+                  }}
+                  showUploadList={false}
+                >
+                  <Button icon={<FileAddOutlined />} size={"middle"} ghost>
+                    Add
+                  </Button>
+                </Upload>
+              </div>
+            }
             dataSource={documents}
             renderItem={(doc) => (
               <List.Item
@@ -383,12 +435,21 @@ const ChatContent = ({ chat, fetchChats }) => {
                   padding: "10px",
                 }}
               >
-                {!loadingStates[doc.kb_id] ? (<Switch
+                {!loadingStates[doc.kb_id] ? (
+                  <Switch
                     checked={!doc.deactivated} // Active means not deactivated
                     onChange={(checked) =>
                       handleToggleDeactivate(doc.kb_id, !checked)
                     }
-                  />): <Spin spinning={true} tip="Deactivating..." size="medium" style={{ width: 44 }} />}
+                  />
+                ) : (
+                  <Spin
+                    spinning={true}
+                    tip="Deactivating..."
+                    size="medium"
+                    style={{ width: 44 }}
+                  />
+                )}
                 <div style={{ marginLeft: "10px" }}>{doc.name}</div>
                 <div
                   style={{

@@ -22,7 +22,13 @@ import { PlusOutlined } from "@ant-design/icons"; // Add this to imports
 
 const { Text } = Typography;
 
-const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
+const ChatSidebar = ({
+  chats,
+  selectedChat,
+  onChatClick,
+  onDeleteChat,
+  fetchChats,
+}) => {
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [isNewChatModalVisible, setIsNewChatModalVisible] = useState(false); // New state for New Chat modal
 
@@ -91,22 +97,23 @@ const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
 
   // Create a new chat
   const handleCreateNewChat = async () => {
-    if (!newChatName.trim()) {
-      message.warning("Chat name cannot be empty.");
-      return;
-    }
-
     try {
       const token = localStorage.getItem("token");
-      const response = await chatApi.createChat(token, { title: newChatName });
+      const response = await chatApi.createChat(token, {
+        title: newChatName || "New Chat",
+      });
       const newChat = response.data;
 
-      // Update the chats list with the newly created chat
-      chats.push({
+      const chat = {
         chat_id: newChat.chat_id,
         title: newChatName,
         created_at: new Date().toISOString(),
-      });
+      };
+      // Update the chats list with the newly created chat
+      chats.push(chat);
+
+      fetchChats();
+      onChatClick(chat);
 
       // Reset the modal and input field
       setIsNewChatModalVisible(false);
@@ -164,7 +171,7 @@ const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
             }}
             //
           >
-            {chat.title}
+            {chat.title} {chat.title.length > 25 && "..."}
             <Popconfirm
               title="Are you sure to delete this chat?"
               onConfirm={() => onDeleteChat(chat.chat_id)}
@@ -189,7 +196,7 @@ const ChatSidebar = ({ chats, selectedChat, onChatClick, onDeleteChat }) => {
       <Button
         type="primary"
         className="primary-btn"
-        onClick={showNewChatModal}
+        onClick={handleCreateNewChat}
         icon={<PlusOutlined />}
         style={{
           margin: "20px",

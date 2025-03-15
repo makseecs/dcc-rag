@@ -17,3 +17,5 @@ motor
 bcrypt
 pyjwt
 langdetect
+python-jose
+python-multipart

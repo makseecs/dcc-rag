@@ -9,6 +9,7 @@ import {
   Popconfirm,
   message,
   Switch,
+  Typography,
 } from "antd";
 import {
   PaperClipOutlined,
@@ -24,7 +25,7 @@ import api from "../../../services/api";
 import { OCRProcessingModal } from "../../OcrProcessingModal/OcrProcessingModal";
 
 const { Option } = Select;
-const ChatContent = ({ chat }) => {
+const ChatContent = ({ chat, fetchChats }) => {
   const [messageInput, setMessageInput] = useState("");
   const [chatHistory, setChatHistory] = useState([]);
   const [isRTL, setIsRTL] = useState([]);
@@ -35,6 +36,8 @@ const ChatContent = ({ chat }) => {
   const [documents, setDocuments] = useState([]);
   const chatContainerRef = useRef(null);
   const [llmModel, setLlmModel] = useState("llama3.1");
+
+  const { Title } = Typography;
   // Fetch chat history and documents
   useEffect(() => {
     fetchChatHistory(chat.chat_id);
@@ -99,8 +102,30 @@ const ChatContent = ({ chat }) => {
     }
   };
 
+  const extractTitle = (message, maxLength = 30) => {
+    if (!message) return "No Title"; // Handle empty messages
+
+    const words = message.split(" "); // Split the message into words
+    let title = []; // Array to store the words for the title
+    let currentLength = 0; // Track the current character length
+
+    for (const word of words) {
+      // Check if adding the next word would exceed the max length
+      if (
+        currentLength + word.length + (title.length > 0 ? 1 : 0) >
+        maxLength
+      ) {
+        break; // Stop adding words if the limit is exceeded
+      }
+      title.push(word); // Add the word to the title
+      currentLength += word.length + (title.length > 1 ? 1 : 0); // Update the length (add space if not the first word)
+    }
+
+    // Join the words into a single string and return
+    return title.join(" ");
+  };
+
   const handleMessageSubmit = async (e) => {
-    console.log({ chatHistory });
     e.preventDefault();
     if (!messageInput.trim()) {
       message.warning("Message cannot be empty.");
@@ -112,8 +137,11 @@ const ChatContent = ({ chat }) => {
       const response = await chatApi.addMessage(token, chat.chat_id, {
         role: "user",
         content: messageInput,
+        ...(chatHistory.length <= 0 && { title: extractTitle(messageInput) }),
       });
-      console.log(response);
+
+      chatHistory.length <= 0 && fetchChats();
+
       setChatHistory((prevHistory) => [
         ...prevHistory,
         {
@@ -237,7 +265,7 @@ const ChatContent = ({ chat }) => {
             textTransform: "capitalize",
           }}
         >
-          Chat: {chat.title}
+          Chat: {chat.title || "Untitled Chat"}
         </div>
         {/* Clear Chat History Button */}
         <Button
@@ -312,7 +340,7 @@ const ChatContent = ({ chat }) => {
                   border: "1px solid #ddd",
                 }}
               />
-              {console.log(llmModels, llmModel)}
+
               <Select
                 className="select-box"
                 defaultValue={llmModel}
@@ -352,75 +380,90 @@ const ChatContent = ({ chat }) => {
         </div>
 
         {/* Uploaded Documents Section */}
-        {documents.length > 0 ? (
-          <div className="documentContainer">
-            <List
-              style={{ padding: 0 }}
-              header={<div className="documentTitle">Uploaded Documents</div>}
-              dataSource={documents}
-              renderItem={(doc) => (
-                <List.Item
+
+        <div className="documentContainer">
+          <List
+            style={{ padding: 0 }}
+            header={<div className="documentTitle">Uploaded Documents</div>}
+            dataSource={documents}
+            renderItem={(doc) => (
+              <List.Item
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  padding: "10px",
+                }}
+              >
+                <Switch
+                  checked={!doc.deactivated} // Active means not deactivated
+                  onChange={(checked) =>
+                    handleToggleDeactivate(doc.kb_id, !checked)
+                  }
+                />
+                <div style={{ marginLeft: "10px" }}>{doc.name}</div>
+                <div
                   style={{
                     display: "flex",
-                    justifyContent: "space-between",
-                    padding: "10px",
+                    alignItems: "center",
+                    gap: "10px",
                   }}
                 >
-                  <Switch
-                    checked={!doc.deactivated} // Active means not deactivated
-                    onChange={(checked) =>
-                      handleToggleDeactivate(doc.kb_id, !checked)
-                    }
-                  />
-                  <div style={{ marginLeft: "10px" }}>{doc.name}</div>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "10px",
+                  <Popconfirm
+                    title="Are you sure to remove this document?"
+                    onConfirm={async () => {
+                      try {
+                        const token = localStorage.getItem("token");
+                        await documentApi.removeKnowledgeBaseFromChat(
+                          token,
+                          doc.kb_id,
+                          chat.chat_id
+                        );
+                        message.success("Document removed successfully.");
+                        fetchDocumentsForChat(chat.chat_id);
+                      } catch (error) {
+                        message.error("Failed to remove document.");
+                      }
                     }}
+                    okText="Yes"
+                    cancelText="No"
                   >
-                    <Popconfirm
-                      title="Are you sure to remove this document?"
-                      onConfirm={async () => {
-                        try {
-                          const token = localStorage.getItem("token");
-                          await documentApi.removeKnowledgeBaseFromChat(
-                            token,
-                            doc.kb_id,
-                            chat.chat_id
-                          );
-                          message.success("Document removed successfully.");
-                          fetchDocumentsForChat(chat.chat_id);
-                        } catch (error) {
-                          message.error("Failed to remove document.");
-                        }
-                      }}
-                      okText="Yes"
-                      cancelText="No"
-                    >
-                      <Button type="icon">
-                        <DeleteOutlined
-                          className="trash-icon"
-                          style={{ color: "#ff4d4f" }}
-                        />
-                      </Button>
-                    </Popconfirm>
-                  </div>
-                </List.Item>
-              )}
-            />
+                    <Button type="icon">
+                      <DeleteOutlined
+                        className="trash-icon"
+                        style={{ color: "#ff4d4f" }}
+                      />
+                    </Button>
+                  </Popconfirm>
+                </div>
+              </List.Item>
+            )}
+          />
 
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                padding: "16px",
-                borderTop: "1px solid #eee",
-                gap: "8px",
-              }}
-            >
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "16px",
+              borderTop: "1px solid #eee",
+              gap: "8px",
+            }}
+          >
+            <Title level={5}>Select LLM Model</Title>
+            <div>
+              <Select
+                className="select-box"
+                defaultValue={llmModel}
+                onChange={handleModelChange}
+                style={{ position: "relative", top: 0 }}
+              >
+                {llmModels.map((option) => (
+                  <Option key={option} value={option}>
+                    {option}
+                  </Option>
+                ))}
+              </Select>
               <img
                 src={`/images/${getLogo()}`}
                 alt="Qwen Logo"
@@ -431,13 +474,9 @@ const ChatContent = ({ chat }) => {
               />
             </div>
           </div>
-        ) : (
-          <div>No documents uploaded for this chat.</div>
-        )}
+        </div>
       </div>
-      <OCRProcessingModal
-        visible={docLoading}
-      />
+      <OCRProcessingModal visible={docLoading} />
     </>
   );
 };

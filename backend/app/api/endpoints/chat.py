@@ -12,6 +12,7 @@ from app.core.services.chat_service import (
 )
 from app.core.models import ChatMessage
 from app.core.services.auth_service import verify_token
+from typing import Optional
 
 router = APIRouter(tags=["Chat"])
 class CreateChatRequest(BaseModel):
@@ -21,6 +22,7 @@ class DeleteChatRequest(BaseModel):
 class AddMessageRequest(BaseModel):
     role: str
     content: str
+    title: Optional[str] = None
 
 @router.post("/chats", response_model=dict)
 async def create_new_chat(request: CreateChatRequest, authorization: str = Header(None)):
@@ -107,7 +109,7 @@ async def add_message(chat_id: str, request: AddMessageRequest, authorization: s
     
     try:
         # Add the message to the chat and get the LLM's response
-        response = await add_message_to_chat(chat_id=chat_id, role=request.role, content=request.content, user_id=user_id)
+        response = await add_message_to_chat(chat_id=chat_id, role=request.role, content=request.content, user_id=user_id,title=request.title)
         return response
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))

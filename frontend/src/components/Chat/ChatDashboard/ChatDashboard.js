@@ -70,13 +70,14 @@ const ChatDashboard = () => {
           selectedChat={selectedChat}
           onChatClick={handleChatClick}
           onDeleteChat={handleDeleteChat}
+          fetchChats={fetchChats}
         />
       </Sider>
 
       {/* Main Content */}
       <Content style={{ padding: "20px", overflowY: "auto" }}>
         {selectedChat ? (
-          <ChatContent chat={selectedChat} />
+          <ChatContent chat={selectedChat} fetchChats={fetchChats} />
         ) : (
           <div
             style={{

@@ -1,8 +1,7 @@
 import axios from "axios";
 
 const apiUrl = axios.create({
-  baseURL:
-    process.env.REACT_APP_API_BASE_URL || "http://192.168.1.149:8001/api",
+  baseURL: process.env.REACT_APP_API_BASE_URL || "http://localhost:8000/api",
 });
 
 export const chatApi = {
@@ -12,10 +11,10 @@ export const chatApi = {
     });
   },
   deleteChat: (token, id) => {
-    return apiUrl.delete(
-      `/chat/chats`,
-      { data: {id}, headers: { Authorization: `Bearer ${token}` } }
-    );
+    return apiUrl.delete(`/chat/chats`, {
+      data: { id },
+      headers: { Authorization: `Bearer ${token}` },
+    });
   },
   createChat: (token, data) => {
     return apiUrl.post("/chat/chats", data, {
@@ -33,11 +32,9 @@ export const chatApi = {
     });
   },
   addMessage: (token, chatId, message) => {
-    return apiUrl.post(
-      `/chat/chats/${chatId}/messages`,
-      message,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
+    return apiUrl.post(`/chat/chats/${chatId}/messages`, message, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
   },
   createKnowledgeBase: (token) => {
     return apiUrl.post(

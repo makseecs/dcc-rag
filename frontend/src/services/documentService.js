@@ -1,8 +1,7 @@
 import axios from "axios";
 
 const apiUrl = axios.create({
-  baseURL:
-    process.env.REACT_APP_API_BASE_URL || "http://192.168.1.149:8001/api",
+  baseURL: process.env.REACT_APP_API_BASE_URL || "http://localhost:8000/api",
 });
 
 export const documentApi = {

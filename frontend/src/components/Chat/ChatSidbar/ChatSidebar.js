@@ -210,7 +210,7 @@ const ChatSidebar = ({
           display: "flex",
           alignItems: "center",
           boxShadow: "none",
-          border: "1px solid rgb(0 21 42 / 20%)",
+          border: "1px solid rgb(0 21 42 / 36%)",
         }}
       >
         New Chat

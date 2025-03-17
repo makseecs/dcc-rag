@@ -20,7 +20,7 @@ import {
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import chatApi from "../../../services/chatService";
 import documentApi from "../../../services/documentService";
-
+import { Modal } from "antd";
 import "./ChatContent.css";
 import api from "../../../services/api";
 import { OCRProcessingModal } from "../../OcrProcessingModal/OcrProcessingModal";
@@ -37,6 +37,12 @@ const ChatContent = ({ chat, fetchChats }) => {
   const [documents, setDocuments] = useState([]);
   const chatContainerRef = useRef(null);
   const [llmModel, setLlmModel] = useState("llama3.1");
+  const [previewVisible, setPreviewVisible] = useState(false);
+  const [previewData, setPreviewData] = useState({
+    url: "",
+    type: "",
+    name: "",
+  });
 
   const { Title, Text } = Typography;
   const [loadingStates, setLoadingStates] = useState(false);
@@ -258,6 +264,101 @@ const ChatContent = ({ chat, fetchChats }) => {
       setLoadingStates((prev) => ({ ...prev, [docId]: false }));
     }
   };
+
+  // Add this new function near other handler functions
+  const handlePreviewDocument = async (doc) => {
+    try {
+      const token = localStorage.getItem("token");
+      const response = await documentApi.previewDocument(token, doc.kb_id);
+      const fileExt = doc.file_name.split(".").pop().toLowerCase();
+
+      if (["png", "jpg", "jpeg"].includes(fileExt)) {
+        const blob = new Blob([response.data], { type: `image/${fileExt}` });
+        const imageUrl = URL.createObjectURL(blob);
+        setPreviewData({
+          url: imageUrl,
+          type: fileExt,
+          name: doc.name,
+        });
+      } else if (fileExt === "pdf") {
+        const blob = new Blob([response.data], { type: "application/pdf" });
+        const pdfUrl = URL.createObjectURL(blob);
+        setPreviewData({
+          url: pdfUrl,
+          type: fileExt,
+          name: doc.name,
+        });
+      } else if (["doc", "docx"].includes(fileExt)) {
+        // Get the public URL for the document
+        const publicUrl = `${process.env.REACT_APP_API_BASE_URL}/knowledge_base/knowledge-bases/${doc.kb_id}/preview?token=${token}`;
+        setPreviewData({
+          url: publicUrl,
+          type: fileExt,
+          name: doc.name,
+        });
+      } else {
+        setPreviewData({
+          url: response.data,
+          type: fileExt,
+          name: doc.name,
+        });
+      }
+
+      setPreviewVisible(true);
+    } catch (error) {
+      console.error("Failed to preview document:", error);
+      message.error("Failed to preview document.");
+    }
+  };
+
+  // Update handleModalClose to only clean up blob URLs for images and PDFs
+  const handleModalClose = () => {
+    if (["png", "jpg", "jpeg", "pdf"].includes(previewData.type)) {
+      URL.revokeObjectURL(previewData.url);
+    }
+    setPreviewVisible(false);
+  };
+
+  const renderPreviewContent = () => {
+    const { url, type, name } = previewData;
+
+    switch (type) {
+      case "pdf":
+        return (
+          <iframe
+            src={url}
+            style={{ width: "100%", height: "80vh" }}
+            title={name}
+            type="application/pdf"
+          />
+        );
+      case "png":
+      case "jpg":
+      case "jpeg":
+        return (
+          <img
+            src={url}
+            style={{ maxWidth: "100%", maxHeight: "80vh" }}
+            alt={name}
+          />
+        );
+      case "doc":
+      case "docx":
+        return (
+          <iframe
+            src={`https://docs.google.com/gview?url=${encodeURIComponent(
+              url
+            )}&embedded=true`}
+            style={{ width: "100%", height: "80vh" }}
+            title={name}
+            frameBorder="0"
+          />
+        );
+      default:
+        return <div>Unsupported file type</div>;
+    }
+  };
+
   return (
     <>
       <div className="chatHeaderContainer">
@@ -465,7 +566,18 @@ const ChatContent = ({ chat, fetchChats }) => {
                     style={{ width: 44 }}
                   />
                 )}
-                <div style={{ marginLeft: "10px" }}>{doc.name}</div>
+
+                <div
+                  style={{
+                    marginLeft: "10px",
+                    cursor: "pointer",
+                    color: "#1890ff",
+                    textDecoration: "underline",
+                  }}
+                  onClick={() => handlePreviewDocument(doc)}
+                >
+                  {doc.name}
+                </div>
                 <div
                   style={{
                     display: "flex",
@@ -560,6 +672,16 @@ const ChatContent = ({ chat, fetchChats }) => {
       </div>
 
       <OCRProcessingModal visible={docLoading} />
+
+      <Modal
+        title={previewData.name}
+        open={previewVisible}
+        onCancel={handleModalClose}
+        width="80%"
+        footer={null}
+      >
+        {renderPreviewContent()}
+      </Modal>
     </>
   );
 };

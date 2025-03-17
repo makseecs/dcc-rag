@@ -13,8 +13,11 @@ from app.core.services.knowledge_base_service import (
     upload_document,
     get_user_knowledge_bases,
     toggle_knowledge_base,
+    preview_document,  # Add this import
 )
 from app.core.services.auth_service import verify_token
+from fastapi.responses import FileResponse
+import os
 
 router = APIRouter(tags=["Knowledge Base"])
 class ToggleDeactivateRequest(BaseModel):
@@ -133,4 +136,29 @@ async def remove_kb_from_chat_endpoint(
         await remove_knowledge_base_from_chat(user_id, kb_id, chat_id)
         return {"message": "Knowledge base removed from chat successfully."}
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))        
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/knowledge-bases/{kb_id}/preview")
+async def preview_document_endpoint(
+    kb_id: str,
+    authorization: str = Header(None)
+):
+    """
+    Preview a document from the knowledge base.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    try:
+        file_path = await preview_document(user_id, kb_id)
+        return FileResponse(file_path)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

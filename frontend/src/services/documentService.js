@@ -36,6 +36,12 @@ export const documentApi = {
       }
     );
   },
+  previewDocument: (token, docId) => {
+    return apiUrl.get(`/knowledge_base/knowledge-bases/${docId}/preview`, {
+      headers: { Authorization: `Bearer ${token}` },
+      responseType: 'arraybuffer'  // This is important for binary files
+    });
+  },
 };
 
 export default documentApi;

@@ -353,3 +353,33 @@ def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> st
         f.write(file_content)
     
     return file_path
+
+
+async def preview_document(user_id: str, kb_id: str) -> str:
+    """
+    Get the file path for document preview.
+    
+    Args:
+        user_id: The ID of the user requesting the preview
+        kb_id: The ID of the knowledge base document
+        
+    Returns:
+        str: The file path of the document
+        
+    Raises:
+        ValueError: If the document is not found or user doesn't have access
+    """
+    # Find the document in the database
+    kb = await db.knowledge_bases.find_one({
+        "_id": ObjectId(kb_id),
+        "user_id": user_id
+    })
+    
+    if not kb:
+        raise ValueError("Document not found or you don't have permission to access it")
+    
+    file_path = kb.get("file_path")
+    if not file_path or not os.path.exists(file_path):
+        raise ValueError("Document file not found on server")
+    
+    return file_path

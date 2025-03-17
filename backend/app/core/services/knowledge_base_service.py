@@ -15,7 +15,7 @@ from langchain_core.documents import Document
 from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
 from chromadb import PersistentClient
 from bson import ObjectId
-
+from langdetect import detect
 
 async def upload_document(user_id: str, file_name: str, file_content: bytes, chat_id: str) -> dict:
     """
@@ -39,27 +39,29 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
         # Determine the file type and process accordingly
         if file_name.lower().endswith((".png", ".jpg", ".jpeg")):
             # Process image files
-            extracted_text = processor.process_image(file_content)
+            extracted_text = await processor.process_image(file_name, file_content)
         elif file_name.endswith(".pdf"):
             # Process PDF files
-            extracted_text = processor.process_pdf(temp_file_path)
-        elif file_name.lower().endswith((".docx", ".doc")):
-            # Process DOCX or DOC files
-            extracted_text = processor.process_docx_or_doc(temp_file_path, file_name)
+            extracted_text = await processor.process_pdf(file_name, file_content)
         elif file_name.endswith(".txt"):
             # Process TXT files
             extracted_text = processor.process_txt(file_content)
         else:
-            raise ValueError("Unsupported file format. Only PDF, TXT, DOC, DOCX, PNG, JPG, and JPEG files are allowed.")
+            raise ValueError("Unsupported file format. Only PDF, TXT, PNG, JPG, and JPEG files are allowed.")
 
         # Save the extracted text to a temporary .md file
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".md") as md_temp_file:
-            md_temp_file.write(extracted_text.encode("utf-8"))
-            md_temp_file_path = md_temp_file.name
+        temp_file_path = processor.save_to_temp_file(extracted_text, suffix=".md")
 
         # Load the extracted text as a document
-        loader = TextLoader(md_temp_file_path)
+        loader = TextLoader(temp_file_path)
         documents = loader.load()
+
+        # Check if Document is arabic so do Pre-Processing with Camel_tools
+        combined_text = "\n".join([doc.page_content for doc in documents])
+        detected_language = detect(combined_text)
+
+        print("language detected: ", detected_language, documents)
+        # if detected_language == "ar":
 
         # Split the document into chunks
         text_splitter = RecursiveCharacterTextSplitter(
@@ -97,8 +99,7 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
         # Clean up temporary files
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
-        if "md_temp_file_path" in locals() and os.path.exists(md_temp_file_path):
-            os.unlink(md_temp_file_path)              
+                      
 async def toggle_knowledge_base(user_id: str, kb_id: str, deactivate: bool = True):
     """
     Deactivate or activate a knowledge base.

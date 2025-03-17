@@ -140,6 +140,21 @@ const ChatContent = ({ chat, fetchChats }) => {
       return;
     }
     setLoading(true);
+
+    setChatHistory((prevHistory) => [
+      ...prevHistory,
+      {
+        role: "user",
+        content: messageInput,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        role: "ai",
+        content: "",
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+
     try {
       const token = localStorage.getItem("token");
       const response = await chatApi.addMessage(token, chat.chat_id, {
@@ -151,7 +166,7 @@ const ChatContent = ({ chat, fetchChats }) => {
       chatHistory.length <= 0 && fetchChats();
 
       setChatHistory((prevHistory) => [
-        ...prevHistory,
+        ...chatHistory,
         {
           role: "user",
           content: messageInput,
@@ -357,6 +372,19 @@ const ChatContent = ({ chat, fetchChats }) => {
     }
   };
 
+  const getMessageBackground = (role) => {
+    switch (role) {
+      case "user":
+        return "#d1e7fd";
+      case "assistant":
+        return "#f5f5f5";
+      case "ai":
+        return "#f5f5f5";
+      default:
+        return "#f5f5f5";
+    }
+  };
+
   return (
     <>
       <div className="chatHeaderContainer">
@@ -407,8 +435,7 @@ const ChatContent = ({ chat, fetchChats }) => {
                 >
                   <div
                     style={{
-                      backgroundColor:
-                        msg.role === "user" ? "#d1e7fd" : "#f5f5f5",
+                      backgroundColor: getMessageBackground(msg.role),
                       padding: "5px 15px",
                       borderRadius: "16px",
                       maxWidth: "80%",
@@ -419,6 +446,12 @@ const ChatContent = ({ chat, fetchChats }) => {
                     {/* <strong>
                       {msg.role === "user" ? "You:" : "Assistant:"}
                     </strong>{" "} */}
+                    <Spin
+                      spinning={msg.role === "ai"}
+                      tip="Thinking..."
+                      size="large"
+                      style={{ marginTop: 16 }}
+                    ></Spin>
                     <MarkdownViewer content={msg.content} isRTL={isRTL} />
                   </div>
                 </div>

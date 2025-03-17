@@ -112,5 +112,4 @@ class DocumentProcessor:
         # Optionally, map characters to standard forms (if needed)
         char_mapper = CharMapper.builtin_mapper("arclean")
         cleaned_text = char_mapper.map_string(dediacritized_text)
-        print("Clean text is", cleaned_text)
         return cleaned_text

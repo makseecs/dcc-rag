@@ -4,6 +4,7 @@ import tempfile
 import uuid
 import re
 import requests
+import logging
 import tiktoken
 import json
 from io import StringIO
@@ -26,6 +27,27 @@ from bson import ObjectId
 
 sessions: dict[str, ChatMessage] = {}
 ollama.base_url = settings.OLLAMA_URL
+
+
+# Configure logging
+logging.basicConfig(
+    level=logging.DEBUG,  # Set the root logger level to DEBUG
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    handlers=[
+        logging.FileHandler("debug_logs.log"),  # Log to a file named "debug_logs.log"
+        logging.StreamHandler()  # Optionally log to the console
+    ]
+)
+
+# Create a custom logger for your application
+logger = logging.getLogger(__name__)
+
+# Suppress logs from third-party libraries
+logging.getLogger("pymongo").setLevel(logging.WARNING)  # Suppress MongoDB logs
+logging.getLogger("urllib3").setLevel(logging.WARNING)  # Suppress HTTP client logs
+logging.getLogger("aiohttp").setLevel(logging.WARNING)  # Suppress aiohttp logs
+logging.getLogger("asyncio").setLevel(logging.WARNING)  # Suppress asyncio logs
+
 system_prompt = """
 Instructions:  
 
@@ -251,99 +273,135 @@ def rewriter(text:str) -> str:
     return rewritten_response
 
 
+
 async def call_llm(
     prompt: str,
     chat_id: str,
-    chat_history: List[Union[ChatMessage, dict]] = None,  # Allow both ChatMessage and dict
+    chat_history: List[Union["ChatMessage", dict]] = None,  # Allow both ChatMessage and dict
     session_id: str = None
 ) -> dict:
     """
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
     Detects the language of the response and returns it along with the formatted response.
+    Logs each step for debugging purposes.
     """
-    # Step 1: Check semantic cache for a similar query
-    # cached_result = query_semantic_cache(prompt)
-    # if cached_result:
-    #     print("Debug: Using cached response.")
-    #     cached_response = cached_result[0][0].page_content  # Extract the cached response
-    #     return {"formatted_response": cached_response, "language": detect(cached_response)}
-
-    # Step 2: Fetch the chat document to determine associated knowledge bases
-    chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
-    if not chat:
-        raise ValueError("Chat not found or you do not have permission to access it.")
-    
-    # Get the list of knowledge base IDs associated with this chat
-    kb_ids = chat.get("shared_knowledge_bases", [])
-    knowledge_bases = await db.knowledge_bases.find(
-        {"_id": {"$in": [ObjectId(kb_id) for kb_id in kb_ids]}}
-    ).to_list(None)
-    
-    # Combine knowledge base content into a single context string (fallback if no RAG results)
-    kb_content = "\n".join([kb["content"] for kb in knowledge_bases])
-    
-    # Step 3: Retrieve relevant chunks using RAG
-    collection_name = f"chat_{chat_id}"  # Collection tied to the chat
-    user_settings = await get_user_chat_settings(user_id=chat["user_id"])
+    logger.debug("Starting call_llm method.")
 
     try:
-        rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
+        # Step 1: Check semantic cache for a similar query
+        logger.debug("Step 1: Checking semantic cache for a similar query.")
+        # cached_result = query_semantic_cache(prompt)
+        # if cached_result:
+        #     logger.debug("Debug: Using cached response.")
+        #     cached_response = cached_result[0][0].page_content  # Extract the cached response
+        #     return {"formatted_response": cached_response, "language": detect(cached_response)}
+
+        # Step 2: Fetch the chat document to determine associated knowledge bases
+        logger.debug("Step 2: Fetching chat document to determine associated knowledge bases.")
+        chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
+        if not chat:
+            logger.error(f"Chat not found for chat_id: {chat_id}")
+            raise ValueError("Chat not found or you do not have permission to access it.")
+
+        logger.debug(f"Chat found: {chat['_id']}")
+
+        # Get the list of knowledge base IDs associated with this chat
+        kb_ids = chat.get("shared_knowledge_bases", [])
+        logger.debug(f"Knowledge base IDs associated with the chat: {kb_ids}")
+
+        knowledge_bases = await db.knowledge_bases.find(
+            {"_id": {"$in": [ObjectId(kb_id) for kb_id in kb_ids]}}
+        ).to_list(None)
+        logger.debug(f"Retrieved {len(knowledge_bases)} knowledge bases.")
+
+        # Combine knowledge base content into a single context string (fallback if no RAG results)
+        kb_content = "\n".join([kb["content"] for kb in knowledge_bases])
+        logger.debug(f"Combined knowledge base content length: {len(kb_content)} characters.")
+
+        # Step 3: Retrieve relevant chunks using RAG
+        logger.debug("Step 3: Retrieving relevant chunks using RAG.")
+        collection_name = f"chat_{chat_id}"  # Collection tied to the chat
+        user_settings = await get_user_chat_settings(user_id=chat["user_id"])
+
+        try:
+            rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
+            logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
+        except Exception as e:
+            logger.error(f"Error retrieving relevant chunks: {str(e)}")
+            rag_results = []
+
+        # Use RAG results as context if available; otherwise, fallback to full knowledge base content
+        context = "\n".join(rag_results) if rag_results else kb_content
+        logger.debug(f"Final context length: {len(context)} characters.")
+
+        # Step 4: Prepare chat history messages
+        logger.debug("Step 4: Preparing chat history messages.")
+        messages: List[dict[str, str]] = []
+
+        if chat_history:
+            for msg in reversed(chat_history):
+                # Normalize the message to a ChatMessage object if it's a dictionary
+                if isinstance(msg, dict):
+                    msg = ChatMessage(
+                        role=msg.get("role"),
+                        content=msg.get("content"),
+                        timestamp=msg.get("timestamp", datetime.now())
+                    )
+                messages.insert(0, {"role": msg.role, "content": msg.content})
+                chat_tokens = count_tokens(messages)
+                logger.debug(f"Current chat tokens: {chat_tokens}")
+                if chat_tokens > user_settings.get("MAX_TOKENS", 4096):
+                    logger.warning("Tokens exceeded MAX_TOKENS. Truncating chat history.")
+                    messages.pop(0)
+                    break
+
+        # Add the user's current prompt with the context
+        logger.debug("Adding user's current prompt with the context.")
+        messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
+
+        tokens = count_tokens(messages)
+        logger.debug(f"Total tokens after adding user prompt: {tokens}")
+
+        # Step 5: Call the LLM
+        logger.debug("Step 5: Calling the LLM (Ollama).")
+        gen1 = Generate(system_prompt, chat["llm_model_name"])
+        full_response = gen1.call_ollama(messages)
+
+        logger.debug(f"LLM response received: {full_response}")
+
+        # Step 6: Format the response
+        logger.debug("Step 6: Formatting the LLM response.")
+        formatted_response = format_response(full_response)
+        logger.debug(f"Formatted response: {formatted_response}")
+
+        # Step 7: Detect the language of the response
+        logger.debug("Step 7: Detecting the language of the response.")
+        try:
+            detected_language = detect(formatted_response)  # Detect language (e.g., 'en', 'ar', 'fr')
+            logger.debug(f"Detected language: {detected_language}")
+        except LangDetectException:
+            detected_language = "unknown"
+            logger.warning("Language detection failed. Marking as 'unknown'.")
+
+        # Step 8: Update session history if session_id is provided
+        logger.debug("Step 8: Updating session history if session_id is provided.")
+        if session_id and session_id in sessions:
+            logger.debug(f"Updating session history for session_id: {session_id}")
+            current_session = sessions[session_id]
+            current_session.messages.append(ChatMessage(role="user", content=prompt, timestamp=datetime.now()))
+            current_session.messages.append(ChatMessage(role="assistant", content=formatted_response, timestamp=datetime.now()))
+            current_session.last_updated = datetime.now()
+
+        # Step 9: Return the final result
+        logger.debug("Step 9: Returning the final result.")
+        return {
+            "formatted_response": formatted_response,
+            "language": detected_language
+        }
+
     except Exception as e:
-        print(f"Error retrieving relevant chunks: {str(e)}")
-        rag_results = []
-    # Use RAG results as context if available; otherwise, fallback to full knowledge base content
-
-    context = "\n".join(rag_results) if rag_results else kb_content
-    
-    messages: List[dict[str, str]] = []
-
-    if chat_history:
-        for msg in reversed(chat_history):
-            # Normalize the message to a ChatMessage object if it's a dictionary
-            if isinstance(msg, dict):
-                msg = ChatMessage(
-                    role=msg.get("role"),
-                    content=msg.get("content"),
-                    timestamp=msg.get("timestamp", datetime.now())
-                )
-            messages.insert(0, {"role": msg.role, "content": msg.content})
-            chat_tokens = count_tokens(messages)
-            print(chat_tokens)
-            if chat_tokens > user_settings.get("MAX_TOKENS", 4096):
-                print("Tokens Exceeded")
-                messages.pop(0)
-                break
-
-    # Add the user's current prompt with the context
-    #rewritten_prompt = rewriter(prompt)
-
-    messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
-
-    tokens = count_tokens(messages)
-    print(f"tokens after = {tokens}")
-
-    print("now calling ollama for chat")
-    gen1 = Generate(system_prompt, chat["llm_model_name"])
-    full_response = gen1.call_ollama(messages)
-
-    formatted_response = format_response(full_response)
-    
-    try:
-        detected_language = detect(formatted_response)  # Detect language (e.g., 'en', 'ar', 'fr')
-    except LangDetectException:
-        detected_language = "unknown"          
-    # Step 8: Update session history if session_id is provided
-    if session_id and session_id in sessions:
-        current_session = sessions[session_id]
-        current_session.messages.append(ChatMessage(role="user", content=prompt, timestamp=datetime.now()))
-        current_session.messages.append(ChatMessage(role="assistant", content=formatted_response, timestamp=datetime.now()))
-        current_session.last_updated = datetime.now()
-
-    # Return both the formatted response and the detected language
-    return {
-        "formatted_response": formatted_response,
-        "language": detected_language
-    }
+        logger.error(f"An error occurred in call_llm: {str(e)}", exc_info=True)
+        raise
 
 
 async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_settings: dict) -> List[str]:

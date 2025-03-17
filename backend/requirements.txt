@@ -24,3 +24,4 @@ pyjwt==2.10.1
 langdetect==1.0.9
 python-jose
 python-multipart
+mammoth

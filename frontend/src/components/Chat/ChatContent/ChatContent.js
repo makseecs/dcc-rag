@@ -20,7 +20,7 @@ import {
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import chatApi from "../../../services/chatService";
 import documentApi from "../../../services/documentService";
-
+import { Modal } from "antd";
 import "./ChatContent.css";
 import api from "../../../services/api";
 import { OCRProcessingModal } from "../../OcrProcessingModal/OcrProcessingModal";
@@ -37,8 +37,14 @@ const ChatContent = ({ chat, fetchChats }) => {
   const [documents, setDocuments] = useState([]);
   const chatContainerRef = useRef(null);
   const [llmModel, setLlmModel] = useState("llama3.1");
+  const [previewVisible, setPreviewVisible] = useState(false);
+  const [previewData, setPreviewData] = useState({
+    url: "",
+    type: "",
+    name: "",
+  });
 
-  const { Title } = Typography;
+  const { Title, Text } = Typography;
   const [loadingStates, setLoadingStates] = useState(false);
   // Fetch chat history and documents
   useEffect(() => {
@@ -227,7 +233,6 @@ const ChatContent = ({ chat, fetchChats }) => {
   };
 
   const getLogo = () => {
-    console.log(llmModel);
     switch (llmModel) {
       case "deepseek-r1:14b":
         return "deepseek.png";
@@ -259,6 +264,99 @@ const ChatContent = ({ chat, fetchChats }) => {
       setLoadingStates((prev) => ({ ...prev, [docId]: false }));
     }
   };
+
+  // Add this new function near other handler functions
+  const handlePreviewDocument = async (doc) => {
+    try {
+      const token = localStorage.getItem("token");
+      const response = await documentApi.previewDocument(token, doc.kb_id);
+      const fileExt = doc.file_name.split(".").pop().toLowerCase();
+
+      if (["png", "jpg", "jpeg"].includes(fileExt)) {
+        const blob = new Blob([response.data], { type: `image/${fileExt}` });
+        const imageUrl = URL.createObjectURL(blob);
+        setPreviewData({
+          url: imageUrl,
+          type: fileExt,
+          name: doc.name,
+        });
+      } else if (fileExt === "pdf") {
+        const blob = new Blob([response.data], { type: "application/pdf" });
+        const pdfUrl = URL.createObjectURL(blob);
+        setPreviewData({
+          url: pdfUrl,
+          type: fileExt,
+          name: doc.name,
+        });
+      } else if (["doc", "docx"].includes(fileExt)) {
+        // Convert ArrayBuffer to text
+        const decoder = new TextDecoder("utf-8");
+        const htmlContent = decoder.decode(response.data);
+        setPreviewData({
+          url: htmlContent,
+          type: fileExt,
+          name: doc.name,
+          isHtml: true,
+        });
+      } else {
+        setPreviewData({
+          url: response.data,
+          type: fileExt,
+          name: doc.name,
+        });
+      }
+
+      setPreviewVisible(true);
+    } catch (error) {
+      console.error("Failed to preview document:", error);
+      message.error("Failed to preview document.");
+    }
+  };
+
+  // Update handleModalClose to only clean up blob URLs for images and PDFs
+  const handleModalClose = () => {
+    if (["png", "jpg", "jpeg", "pdf"].includes(previewData.type)) {
+      URL.revokeObjectURL(previewData.url);
+    }
+    setPreviewVisible(false);
+  };
+
+  const renderPreviewContent = () => {
+    const { url, type, name, isHtml } = previewData;
+
+    switch (type) {
+      case "pdf":
+        return (
+          <iframe
+            src={url}
+            style={{ width: "100%", height: "80vh" }}
+            title={name}
+            type="application/pdf"
+          />
+        );
+      case "png":
+      case "jpg":
+      case "jpeg":
+        return (
+          <img
+            src={url}
+            style={{ maxWidth: "100%", maxHeight: "80vh" }}
+            alt={name}
+          />
+        );
+      case "doc":
+      case "docx":
+        return (
+          <div
+            style={{ width: "100%", height: "80vh", overflow: "auto" }}
+            dangerouslySetInnerHTML={{ __html: url }}
+          />
+        );
+      default:
+        return <div>Unsupported file type</div>;
+    }
+  };
+
   return (
     <>
       <div className="chatHeaderContainer">
@@ -337,7 +435,7 @@ const ChatContent = ({ chat, fetchChats }) => {
               alignItems: "center",
               padding: "10px",
               background: "white",
-              borderRadius: "100px",
+              borderRadius: "20px",
               boxShadow: "0 2px 8px rgba(0, 0, 0, 0.1)",
             }}
           >
@@ -363,17 +461,22 @@ const ChatContent = ({ chat, fetchChats }) => {
                 +
               </Button>
             </Upload>
-            <Input
+            <Input.TextArea
               value={messageInput}
               onChange={(e) => setMessageInput(e.target.value)}
               placeholder="Ask anything"
+              autoSize={{ minRows: 1, maxRows: 4 }}
               style={{
                 border: "none",
                 padding: "8px",
                 flex: 1,
                 boxShadow: "none",
+                resize: "none",
               }}
               onPressEnter={(e) => {
+                if (e.shiftKey) {
+                  return; // Allow Shift+Enter for new line
+                }
                 e.preventDefault();
                 handleMessageSubmit(e);
               }}
@@ -400,7 +503,29 @@ const ChatContent = ({ chat, fetchChats }) => {
 
         {/* Uploaded Documents Section */}
 
-        <div className="documentContainer">
+        <div
+          className="documentContainer"
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.classList.add("drag-over");
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.classList.remove("drag-over");
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.classList.remove("drag-over");
+
+            const files = e.dataTransfer.files;
+            if (files && files.length > 0) {
+              handleFileUpload(files[0]);
+            }
+          }}
+        >
           <List
             style={{ padding: 0 }}
             header={
@@ -413,17 +538,6 @@ const ChatContent = ({ chat, fetchChats }) => {
                 }}
               >
                 Uploaded Documents
-                <Upload
-                  beforeUpload={(file) => {
-                    handleFileUpload(file);
-                    return false;
-                  }}
-                  showUploadList={false}
-                >
-                  <Button icon={<FileAddOutlined />} size={"middle"} ghost>
-                    Add
-                  </Button>
-                </Upload>
               </div>
             }
             dataSource={documents}
@@ -450,7 +564,18 @@ const ChatContent = ({ chat, fetchChats }) => {
                     style={{ width: 44 }}
                   />
                 )}
-                <div style={{ marginLeft: "10px" }}>{doc.name}</div>
+
+                <div
+                  style={{
+                    marginLeft: "10px",
+                    cursor: "pointer",
+                    color: "#1890ff",
+                    textDecoration: "underline",
+                  }}
+                  onClick={() => handlePreviewDocument(doc)}
+                >
+                  {doc.name}
+                </div>
                 <div
                   style={{
                     display: "flex",
@@ -489,49 +614,72 @@ const ChatContent = ({ chat, fetchChats }) => {
             )}
           />
 
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "16px",
-              borderTop: "1px solid #eee",
-              gap: "8px",
-              border: "1px solid #aed1ff",
-              borderRadius: "0 0 10px 10px",
-              backgroundColor: " #ebf2f9",
-            }}
-          >
-            <Title level={5} style={{ marginTop: 0 }}>
-              Select LLM Model
-            </Title>
-            <div>
-              <Select
-                className="select-box"
-                defaultValue={llmModel}
-                onChange={handleModelChange}
-                style={{ position: "relative", top: 0 }}
-              >
-                {llmModels.map((option) => (
-                  <Option key={option} value={option}>
-                    {option}
-                  </Option>
-                ))}
-              </Select>
-              <img
-                src={`/images/${getLogo()}`}
-                alt="Qwen Logo"
-                style={{
-                  width: "auto",
-                  height: "24px",
-                }}
-              />
+          <div>
+            <Text
+              style={{
+                display: "flex",
+                justifyContent: "center",
+                marginBottom: "10px",
+                color: "darkgray",
+              }}
+            >
+              Drag and drop file here to upload
+            </Text>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: "16px",
+                borderTop: "1px solid #eee",
+                gap: "8px",
+                border: "1px solid #aed1ff",
+                borderRadius: "0 0 10px 10px",
+                backgroundColor: " #ebf2f9",
+              }}
+            >
+              <Title level={5} style={{ marginTop: 0 }}>
+                Select LLM Model
+              </Title>
+              <div>
+                <Select
+                  className="select-box"
+                  defaultValue={llmModel}
+                  onChange={handleModelChange}
+                  style={{ position: "relative", top: 0 }}
+                >
+                  {llmModels.map((option) => (
+                    <Option key={option} value={option}>
+                      {option}
+                    </Option>
+                  ))}
+                </Select>
+                <img
+                  src={`/images/${getLogo()}`}
+                  alt="Qwen Logo"
+                  style={{
+                    width: "auto",
+                    height: "24px",
+                  }}
+                />
+              </div>
             </div>
           </div>
         </div>
       </div>
+
       <OCRProcessingModal visible={docLoading} />
+
+      <Modal
+        title={previewData.name}
+        open={previewVisible}
+        onCancel={handleModalClose}
+        width="80%"
+        footer={null}
+      >
+        {renderPreviewContent()}
+      </Modal>
     </>
   );
 };

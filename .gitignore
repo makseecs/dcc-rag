@@ -27,3 +27,5 @@ __pycache__
 *.pyd
 *.log
 .env
+
+backend/uploads

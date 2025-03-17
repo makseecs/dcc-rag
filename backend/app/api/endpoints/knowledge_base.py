@@ -6,6 +6,9 @@ from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status, Header, Form, Query
 from app.core.config import db
+from mammoth import convert_to_html
+import io
+from pathlib import Path
 
 
 from app.core.services.knowledge_base_service import (
@@ -13,8 +16,11 @@ from app.core.services.knowledge_base_service import (
     upload_document,
     get_user_knowledge_bases,
     toggle_knowledge_base,
+    preview_document,  # Add this import
 )
 from app.core.services.auth_service import verify_token
+from fastapi.responses import FileResponse, HTMLResponse
+import os
 
 router = APIRouter(tags=["Knowledge Base"])
 class ToggleDeactivateRequest(BaseModel):
@@ -116,6 +122,7 @@ async def get_documents_for_chat(chat_id: str, authorization: str = Header(None)
             "kb_id": str(doc["_id"]),
             "name": doc["name"],
             "file_name": doc["file_name"],
+             "file_path": doc["file_path"],
             "created_at": doc["created_at"],
             "deactivated": doc.get("deactivated", False)
         }
@@ -132,4 +139,56 @@ async def remove_kb_from_chat_endpoint(
         await remove_knowledge_base_from_chat(user_id, kb_id, chat_id)
         return {"message": "Knowledge base removed from chat successfully."}
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))        
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/knowledge-bases/{kb_id}/preview")
+async def preview_document_endpoint(
+    kb_id: str,
+    authorization: str = Header(None)
+):
+    """
+    Preview a document from the knowledge base.
+    """
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
+    
+    token = authorization.split(" ")[1]
+    user_id = verify_token(token)
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+    
+    try:
+        file_path = await preview_document(user_id, kb_id)
+        file_extension = Path(file_path).suffix.lower()
+
+        if file_extension in ['.doc', '.docx']:
+            with open(file_path, 'rb') as docx_file:
+                result = convert_to_html(docx_file)
+                html_content = result.value
+                # Add some basic styling to the HTML
+                styled_html = f"""
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <style>
+                        body {{ 
+                            font-family: Arial, sans-serif;
+                            line-height: 1.6;
+                            margin: 20px;
+                            margin: 0 auto;
+                        }}
+                    </style>
+                </head>
+                <body>
+                    {html_content}
+                </body>
+                </html>
+                """
+                return HTMLResponse(content=styled_html)
+        
+        return FileResponse(file_path)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

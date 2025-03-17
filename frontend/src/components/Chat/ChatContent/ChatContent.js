@@ -227,7 +227,6 @@ const ChatContent = ({ chat, fetchChats }) => {
   };
 
   const getLogo = () => {
-    console.log(llmModel);
     switch (llmModel) {
       case "deepseek-r1:14b":
         return "deepseek.png";
@@ -337,7 +336,7 @@ const ChatContent = ({ chat, fetchChats }) => {
               alignItems: "center",
               padding: "10px",
               background: "white",
-              borderRadius: "100px",
+              borderRadius: "20px",
               boxShadow: "0 2px 8px rgba(0, 0, 0, 0.1)",
             }}
           >
@@ -363,17 +362,22 @@ const ChatContent = ({ chat, fetchChats }) => {
                 +
               </Button>
             </Upload>
-            <Input
+            <Input.TextArea
               value={messageInput}
               onChange={(e) => setMessageInput(e.target.value)}
               placeholder="Ask anything"
+              autoSize={{ minRows: 1, maxRows: 4 }}
               style={{
                 border: "none",
                 padding: "8px",
                 flex: 1,
                 boxShadow: "none",
+                resize: "none",
               }}
               onPressEnter={(e) => {
+                if (e.shiftKey) {
+                  return; // Allow Shift+Enter for new line
+                }
                 e.preventDefault();
                 handleMessageSubmit(e);
               }}
@@ -506,6 +510,7 @@ const ChatContent = ({ chat, fetchChats }) => {
                 display: "flex",
                 justifyContent: "center",
                 marginBottom: "10px",
+                color: "darkgray",
               }}
             >
               Drag and drop file here or click to upload

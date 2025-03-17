@@ -6,6 +6,9 @@ from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status, Header, Form, Query
 from app.core.config import db
+from mammoth import convert_to_html
+import io
+from pathlib import Path
 
 
 from app.core.services.knowledge_base_service import (
@@ -16,7 +19,7 @@ from app.core.services.knowledge_base_service import (
     preview_document,  # Add this import
 )
 from app.core.services.auth_service import verify_token
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 import os
 
 router = APIRouter(tags=["Knowledge Base"])
@@ -157,6 +160,33 @@ async def preview_document_endpoint(
     
     try:
         file_path = await preview_document(user_id, kb_id)
+        file_extension = Path(file_path).suffix.lower()
+
+        if file_extension in ['.doc', '.docx']:
+            with open(file_path, 'rb') as docx_file:
+                result = convert_to_html(docx_file)
+                html_content = result.value
+                # Add some basic styling to the HTML
+                styled_html = f"""
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <style>
+                        body {{ 
+                            font-family: Arial, sans-serif;
+                            line-height: 1.6;
+                            margin: 20px;
+                            margin: 0 auto;
+                        }}
+                    </style>
+                </head>
+                <body>
+                    {html_content}
+                </body>
+                </html>
+                """
+                return HTMLResponse(content=styled_html)
+        
         return FileResponse(file_path)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))

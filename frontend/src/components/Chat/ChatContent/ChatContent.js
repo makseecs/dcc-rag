@@ -289,12 +289,14 @@ const ChatContent = ({ chat, fetchChats }) => {
           name: doc.name,
         });
       } else if (["doc", "docx"].includes(fileExt)) {
-        // Get the public URL for the document
-        const publicUrl = `${process.env.REACT_APP_API_BASE_URL}/knowledge_base/knowledge-bases/${doc.kb_id}/preview?token=${token}`;
+        // Convert ArrayBuffer to text
+        const decoder = new TextDecoder("utf-8");
+        const htmlContent = decoder.decode(response.data);
         setPreviewData({
-          url: publicUrl,
+          url: htmlContent,
           type: fileExt,
           name: doc.name,
+          isHtml: true,
         });
       } else {
         setPreviewData({
@@ -320,7 +322,7 @@ const ChatContent = ({ chat, fetchChats }) => {
   };
 
   const renderPreviewContent = () => {
-    const { url, type, name } = previewData;
+    const { url, type, name, isHtml } = previewData;
 
     switch (type) {
       case "pdf":
@@ -345,13 +347,9 @@ const ChatContent = ({ chat, fetchChats }) => {
       case "doc":
       case "docx":
         return (
-          <iframe
-            src={`https://docs.google.com/gview?url=${encodeURIComponent(
-              url
-            )}&embedded=true`}
-            style={{ width: "100%", height: "80vh" }}
-            title={name}
-            frameBorder="0"
+          <div
+            style={{ width: "100%", height: "80vh", overflow: "auto" }}
+            dangerouslySetInnerHTML={{ __html: url }}
           />
         );
       default:
@@ -625,7 +623,7 @@ const ChatContent = ({ chat, fetchChats }) => {
                 color: "darkgray",
               }}
             >
-              Drag and drop file here or click to upload
+              Drag and drop file here to upload
             </Text>
             <div
               style={{

@@ -66,7 +66,7 @@ async def get_chat_history(chat_id: str, user_id: str) -> list:
     # Return the messages field (chat history)
     return chat
 
-async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: str,title: Optional[str] = None) -> dict:
+async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: str,title: Optional[str] = None, doc_id: str = None) -> dict:
     """
     Add a message to a specific chat, query the knowledge base for context, send it to the LLM,
     and save the LLM's response.
@@ -79,21 +79,34 @@ async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: st
 
     # Extract chat history for context
     chat_history = chat.get("messages", [])
+    
+    if(doc_id):
+        print("Doc Id found", doc_id)
+        try:
+            llm_res = await call_llm(
+                prompt=content,  # Use the augmented prompt with context
+                chat_id=chat_id,
+                chat_history=[],
+                session_id=str(chat["_id"]),
+                doc_id=doc_id
+            )
+        except Exception as e:
+            raise ValueError(f"Failed to generate LLM response: {str(e)}")
+    
+    else:
+        # Add the user's message to the chat history
+        user_message = ChatMessage(role=role, content=content, timestamp=datetime.utcnow()).dict()
+        chat_history.append(user_message)
 
-    # Add the user's message to the chat history
-    user_message = ChatMessage(role=role, content=content, timestamp=datetime.utcnow()).dict()
-    chat_history.append(user_message)
-
-    try:
-        llm_res = await call_llm(
-            prompt=content,  # Use the augmented prompt with context
-            # prompt=augmented_prompt,  # Use the augmented prompt with context
-            chat_id=chat_id,
-            chat_history=chat_history,
-            session_id=str(chat["_id"])
-        )
-    except Exception as e:
-        raise ValueError(f"Failed to generate LLM response: {str(e)}")
+        try:
+            llm_res = await call_llm(
+                prompt=content,  # Use the augmented prompt with context
+                chat_id=chat_id,
+                chat_history=chat_history,
+                session_id=str(chat["_id"])
+            )
+        except Exception as e:
+            raise ValueError(f"Failed to generate LLM response: {str(e)}")
     llm_response = llm_res.get("formatted_response", "")
     # Handle cases where the LLM cannot answer due to lack of context
     if not llm_response.strip():

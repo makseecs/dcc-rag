@@ -204,7 +204,7 @@ class Generate:
         self.prompt = prompt
         self.model_name = model_name
 
-    def call_ollama(self, user_input: Optional[Union[str, List[str], List[dict[str, str]]]] = None) -> str:
+    def call_ollama(self, user_input: Optional[Union[str, List[str], List[dict[str, str]]]] = None, max_tokens: int = 20000) -> str:
         """Sends a request to the Ollama API and returns the response."""
         
         if isinstance(user_input, list):
@@ -226,6 +226,9 @@ class Generate:
             "model": self.model_name or settings.MODEL_NAME,
             "stream": False,  # Disable streaming to get the full response
             "messages": messages,
+            "options": {
+                "num_ctx": max_tokens
+                }
         }
 
         headers = {"Content-Type": "application/json"}
@@ -278,7 +281,8 @@ async def call_llm(
     prompt: str,
     chat_id: str,
     chat_history: List[Union["ChatMessage", dict]] = None,  # Allow both ChatMessage and dict
-    session_id: str = None
+    session_id: str = None,
+    doc_id: str = None
 ) -> dict:
     """
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
@@ -304,13 +308,16 @@ async def call_llm(
             raise ValueError("Chat not found or you do not have permission to access it.")
 
         logger.debug(f"Chat found: {chat['_id']}")
-
+        
+              
         # Get the list of knowledge base IDs associated with this chat
         kb_ids = chat.get("shared_knowledge_bases", [])
         logger.debug(f"Knowledge base IDs associated with the chat: {kb_ids}")
-
+        query = {"chat_id": chat_id}
+        if(doc_id):
+            query = {"_id": ObjectId(doc_id)}
         knowledge_bases = await db.knowledge_bases.find(
-            {"_id": {"$in": [ObjectId(kb_id) for kb_id in kb_ids]}}
+            query
         ).to_list(None)
         logger.debug(f"Retrieved {len(knowledge_bases)} knowledge bases.")
 
@@ -322,17 +329,22 @@ async def call_llm(
         logger.debug("Step 3: Retrieving relevant chunks using RAG.")
         collection_name = f"chat_{chat_id}"  # Collection tied to the chat
         user_settings = await get_user_chat_settings(user_id=chat["user_id"])
-
-        try:
-            rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
-            logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
-        except Exception as e:
-            logger.error(f"Error retrieving relevant chunks: {str(e)}")
-            rag_results = []
-
-        # Use RAG results as context if available; otherwise, fallback to full knowledge base content
-        context = "\n".join(rag_results) if rag_results else kb_content
-        logger.debug(f"Final context length: {len(context)} characters.")
+        
+        if(doc_id):
+            print('kb_content is : ',kb_content)
+            context = kb_content
+            chat_history = []
+            
+        else:
+            try:
+                rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
+                logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
+            except Exception as e:
+                logger.error(f"Error retrieving relevant chunks: {str(e)}")
+                rag_results = []
+            # Use RAG results as context if available; otherwise, fallback to full knowledge base content
+            context = "\n".join(rag_results) if rag_results else kb_content
+            logger.debug(f"Final context length: {len(context)} characters.")
 
         # Step 4: Prepare chat history messages
         logger.debug("Step 4: Preparing chat history messages.")
@@ -350,7 +362,7 @@ async def call_llm(
                 messages.insert(0, {"role": msg.role, "content": msg.content})
                 chat_tokens = count_tokens(messages)
                 logger.debug(f"Current chat tokens: {chat_tokens}")
-                if chat_tokens > user_settings.get("MAX_TOKENS", 4096):
+                if chat_tokens > user_settings.get("MAX_TOKENS", 20000):
                     logger.warning("Tokens exceeded MAX_TOKENS. Truncating chat history.")
                     messages.pop(0)
                     break
@@ -365,9 +377,9 @@ async def call_llm(
         # Step 5: Call the LLM
         logger.debug("Step 5: Calling the LLM (Ollama).")
         gen1 = Generate(system_prompt, chat["llm_model_name"])
-        full_response = gen1.call_ollama(messages)
+        full_response = gen1.call_ollama(messages, user_settings.get("MAX_TOKENS", 20000))
 
-        logger.debug(f"LLM response received: {full_response}")
+        logger.debug(f"LLM response received:")
 
         # Step 6: Format the response
         logger.debug("Step 6: Formatting the LLM response.")

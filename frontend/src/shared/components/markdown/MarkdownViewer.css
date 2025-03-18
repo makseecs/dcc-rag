@@ -45,7 +45,8 @@
 .markdown-container p {
   color: #666;
   line-height: 1.4;
-  margin-bottom: 10px;
+  margin-bottom: 4px;
+  margin-top: 4px;
   font-size: 16px;
 }
 

@@ -15,7 +15,7 @@ import {
 import {
   PaperClipOutlined,
   DeleteOutlined,
-  FileAddOutlined,
+  FileTextOutlined,
 } from "@ant-design/icons";
 import MarkdownViewer from "../../../shared/components/markdown/MarkdownViewer";
 import chatApi from "../../../services/chatService";
@@ -24,6 +24,7 @@ import { Modal } from "antd";
 import "./ChatContent.css";
 import api from "../../../services/api";
 import { OCRProcessingModal } from "../../OcrProcessingModal/OcrProcessingModal";
+import SummarizeModal from "../../SummarizeModal/SummarizeModal";
 
 const { Option } = Select;
 const ChatContent = ({ chat, fetchChats }) => {
@@ -385,6 +386,62 @@ const ChatContent = ({ chat, fetchChats }) => {
     }
   };
 
+  const [summarizeModalVisible, setSummarizeModalVisible] = useState(false);
+
+  const handleSummarizeSubmit = async ({ documentId, summaryType }) => {
+    setLoading(true);
+    setSummarizeModalVisible(false);
+
+    setChatHistory((prevHistory) => [
+      ...prevHistory,
+      {
+        role: "user",
+        content: `Give a ${summaryType} of the document`,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        role: "ai",
+        content: "",
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+
+    try {
+      const token = localStorage.getItem("token");
+      const response = await chatApi.addMessage(token, chat.chat_id, {
+        role: "user",
+        content: `Give a ${summaryType} of the document`,
+        doc_id: documentId,
+      });
+
+      chatHistory.length <= 0 && fetchChats();
+
+      setChatHistory([
+        ...chatHistory,
+        {
+          role: "user",
+          content: `Give a ${summaryType} of the document`,
+          timestamp: new Date().toISOString(),
+        },
+        {
+          role: "assistant",
+          content: response.data.response,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+      setMessageInput("");
+    } catch (error) {
+      console.error(
+        "Failed to send message:",
+        error.response?.data || error.message
+      );
+      message.error("Failed to send message.");
+    } finally {
+      setLoading(false);
+      setSummarizeModalVisible(false);
+    }
+  };
+
   return (
     <>
       <div className="chatHeaderContainer">
@@ -571,6 +628,17 @@ const ChatContent = ({ chat, fetchChats }) => {
                 }}
               >
                 Uploaded Documents
+                {documents.length > 0 && (
+                  <Button
+                    variant="outlined"
+                    type="icon"
+                    color="secondary"
+                    icon={<FileTextOutlined />}
+                    onClick={() => setSummarizeModalVisible(true)}
+                  >
+                    Summarize
+                  </Button>
+                )}
               </div>
             }
             dataSource={documents}
@@ -582,33 +650,21 @@ const ChatContent = ({ chat, fetchChats }) => {
                   padding: "10px",
                 }}
               >
-                {!loadingStates[doc.kb_id] ? (
-                  <Switch
-                    checked={!doc.deactivated} // Active means not deactivated
-                    onChange={(checked) =>
-                      handleToggleDeactivate(doc.kb_id, !checked)
-                    }
-                  />
-                ) : (
-                  <Spin
-                    spinning={true}
-                    tip="Deactivating..."
-                    size="medium"
-                    style={{ width: 44 }}
-                  />
-                )}
-
-                <div
-                  style={{
-                    marginLeft: "10px",
-                    cursor: "pointer",
-                    color: "#1890ff",
-                    textDecoration: "underline",
-                  }}
-                  onClick={() => handlePreviewDocument(doc)}
-                >
-                  {doc.name}
+                <div style={{ display: "flex" }}>
+                  <div
+                    style={{
+                      marginLeft: "10px",
+                      cursor: "pointer",
+                      color: "#1890ff",
+                      textDecoration: "underline",
+                      flex: 2,
+                    }}
+                    onClick={() => handlePreviewDocument(doc)}
+                  >
+                    {doc.name}
+                  </div>
                 </div>
+
                 <div
                   style={{
                     display: "flex",
@@ -616,6 +672,23 @@ const ChatContent = ({ chat, fetchChats }) => {
                     gap: "10px",
                   }}
                 >
+                  {!loadingStates[doc.kb_id] ? (
+                    <Switch
+                      checked={!doc.deactivated} // Active means not deactivated
+                      onChange={(checked) =>
+                        handleToggleDeactivate(doc.kb_id, !checked)
+                      }
+                      size="small"
+                    />
+                  ) : (
+                    <Spin
+                      spinning={true}
+                      tip="Deactivating..."
+                      size="medium"
+                      style={{ width: 44 }}
+                    />
+                  )}
+
                   <Popconfirm
                     title="Are you sure to remove this document?"
                     onConfirm={async () => {
@@ -635,7 +708,10 @@ const ChatContent = ({ chat, fetchChats }) => {
                     okText="Yes"
                     cancelText="No"
                   >
-                    <Button type="icon">
+                    <Button
+                      type="icon"
+                      style={{ paddingLeft: "5px", paddingRight: "5px" }}
+                    >
                       <DeleteOutlined
                         className="trash-icon"
                         style={{ color: "#ff4d4f" }}
@@ -713,6 +789,13 @@ const ChatContent = ({ chat, fetchChats }) => {
       >
         {renderPreviewContent()}
       </Modal>
+
+      <SummarizeModal
+        visible={summarizeModalVisible}
+        onClose={() => setSummarizeModalVisible(false)}
+        documents={documents}
+        onSubmit={handleSummarizeSubmit}
+      />
     </>
   );
 };

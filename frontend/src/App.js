@@ -37,7 +37,6 @@ function App() {
 
   useEffect(() => {
     if (token) {
-      console.log("token from app", token);
       setUser({ token });
     } else {
       setUser(null);

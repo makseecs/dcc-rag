@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = 400
     CHUNK_OVERLAP: int = 100
     TOP_N_RESULTS: int = 10
-    MAX_TOKENS: int = 8192
+    MAX_TOKENS: int = 120000
     TEMPERATURE: float = 0.7
     TOP_P: float = 0.9
     TOP_K: int = 0
@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     
     SECRET_KEY: str="your_secret_key_for_jwt"
     
-    LLL_MODELS: list = ["qwen2.5:7b","llama3.1","deepseek-r1:14b"]
+    LLL_MODELS: list = ["qwen2.5:7b","llama3.1","deepseek-r1:14b", "ahmgam/acegpt-v2:8b"]
     
     OCR_URL: str = "http://192.168.1.158:3535"
     class Config:

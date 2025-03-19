@@ -1,5 +1,5 @@
 import os
-import csv
+import math
 import tempfile
 import uuid
 import re
@@ -8,7 +8,7 @@ import logging
 import tiktoken
 import json
 from io import StringIO
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union, Dict
 from datetime import datetime
 from passlib.context import CryptContext 
 import chromadb
@@ -280,25 +280,20 @@ def rewriter(text:str) -> str:
 async def call_llm(
     prompt: str,
     chat_id: str,
-    chat_history: List[Union["ChatMessage", dict]] = None,  # Allow both ChatMessage and dict
+    chat_history: List[Union["ChatMessage", dict]] = None,
     session_id: str = None,
     doc_id: str = None
 ) -> dict:
     """
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
+    Splits messages into chunks if total tokens exceed 100K, processes them in a loop, and combines results.
     Detects the language of the response and returns it along with the formatted response.
-    Logs each step for debugging purposes.
     """
     logger.debug("Starting call_llm method.")
 
     try:
-        # Step 1: Check semantic cache for a similar query
+        # Step 1: Check semantic cache for a similar query (commented out as in original)
         logger.debug("Step 1: Checking semantic cache for a similar query.")
-        # cached_result = query_semantic_cache(prompt)
-        # if cached_result:
-        #     logger.debug("Debug: Using cached response.")
-        #     cached_response = cached_result[0][0].page_content  # Extract the cached response
-        #     return {"formatted_response": cached_response, "language": detect(cached_response)}
 
         # Step 2: Fetch the chat document to determine associated knowledge bases
         logger.debug("Step 2: Fetching chat document to determine associated knowledge bases.")
@@ -309,32 +304,25 @@ async def call_llm(
 
         logger.debug(f"Chat found: {chat['_id']}")
         
-              
-        # Get the list of knowledge base IDs associated with this chat
         kb_ids = chat.get("shared_knowledge_bases", [])
         logger.debug(f"Knowledge base IDs associated with the chat: {kb_ids}")
         query = {"chat_id": chat_id}
-        if(doc_id):
+        if doc_id:
             query = {"_id": ObjectId(doc_id)}
-        knowledge_bases = await db.knowledge_bases.find(
-            query
-        ).to_list(None)
+        knowledge_bases = await db.knowledge_bases.find(query).to_list(None)
         logger.debug(f"Retrieved {len(knowledge_bases)} knowledge bases.")
 
-        # Combine knowledge base content into a single context string (fallback if no RAG results)
         kb_content = "\n".join([kb["content"] for kb in knowledge_bases])
         logger.debug(f"Combined knowledge base content length: {len(kb_content)} characters.")
 
         # Step 3: Retrieve relevant chunks using RAG
         logger.debug("Step 3: Retrieving relevant chunks using RAG.")
-        collection_name = f"chat_{chat_id}"  # Collection tied to the chat
+        collection_name = f"chat_{chat_id}"
         user_settings = await get_user_chat_settings(user_id=chat["user_id"])
         
-        if(doc_id):
-            print('kb_content is : ',kb_content)
+        if doc_id:
             context = kb_content
             chat_history = []
-            
         else:
             try:
                 rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
@@ -342,17 +330,15 @@ async def call_llm(
             except Exception as e:
                 logger.error(f"Error retrieving relevant chunks: {str(e)}")
                 rag_results = []
-            # Use RAG results as context if available; otherwise, fallback to full knowledge base content
             context = "\n".join(rag_results) if rag_results else kb_content
             logger.debug(f"Final context length: {len(context)} characters.")
 
         # Step 4: Prepare chat history messages
         logger.debug("Step 4: Preparing chat history messages.")
-        messages: List[dict[str, str]] = []
+        messages: List[Dict[str, str]] = []
 
         if chat_history:
             for msg in reversed(chat_history):
-                # Normalize the message to a ChatMessage object if it's a dictionary
                 if isinstance(msg, dict):
                     msg = ChatMessage(
                         role=msg.get("role"),
@@ -371,25 +357,83 @@ async def call_llm(
         logger.debug("Adding user's current prompt with the context.")
         messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
 
-        tokens = count_tokens(messages)
-        logger.debug(f"Total tokens after adding user prompt: {tokens}")
+        total_tokens = count_tokens(messages)
+        logger.debug(f"Total tokens after adding user prompt: {total_tokens}")
 
-        # Step 5: Call the LLM
-        logger.debug("Step 5: Calling the LLM (Ollama).")
-        gen1 = Generate(system_prompt, chat["llm_model_name"])
-        full_response = gen1.call_ollama(messages, user_settings.get("MAX_TOKENS", 20000))
+        # Step 5: Handle token limit and call LLM in a loop
+        logger.debug("Step 5: Handling token limit and calling LLM.")
+        MAX_TOKEN_LIMIT = settings.MAX_TOKENS
+        gen1 = Generate(system_prompt, chat["llm_model_name"])  # Assuming system_prompt is defined
+        all_responses = []
 
-        logger.debug(f"LLM response received:")
+        if total_tokens > MAX_TOKEN_LIMIT:
+            logger.debug(f"Total tokens ({total_tokens}) exceed {MAX_TOKEN_LIMIT}. Splitting messages.")
+            num_segments = math.ceil(total_tokens / MAX_TOKEN_LIMIT)
+            logger.debug(f"Required number of segments: {num_segments}")
 
-        # Step 6: Format the response
-        logger.debug("Step 6: Formatting the LLM response.")
-        formatted_response = format_response(full_response)
-        logger.debug(f"Formatted response: {formatted_response}")
+            # Pre-split large messages to ensure chunking works
+            pre_split_messages = []
+            for msg in messages:
+                msg_tokens = count_tokens([msg])
+                if msg_tokens > MAX_TOKEN_LIMIT:
+                    logger.debug(f"Pre-splitting large message with {msg_tokens} tokens.")
+                    content = msg["content"]
+                    approx_chars_per_token = len(content) / msg_tokens
+                    chars_per_chunk = int(MAX_TOKEN_LIMIT * approx_chars_per_token * 0.9)  # 90% to be safe
+                    for i in range(0, len(content), chars_per_chunk):
+                        chunk_content = content[i:i + chars_per_chunk]
+                        pre_split_messages.append({"role": msg["role"], "content": chunk_content})
+                else:
+                    pre_split_messages.append(msg)
+
+            logger.debug(f"Pre-split into {len(pre_split_messages)} messages.")
+
+            # Now chunk based on token count
+            message_chunks = []
+            current_chunk = []
+            current_chunk_tokens = 0
+
+            for msg in pre_split_messages:
+                msg_tokens = count_tokens([msg])
+                if current_chunk_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
+                    message_chunks.append(current_chunk)
+                    current_chunk = [msg]
+                    current_chunk_tokens = msg_tokens
+                else:
+                    current_chunk.append(msg)
+                    current_chunk_tokens += msg_tokens
+
+            if current_chunk:
+                message_chunks.append(current_chunk)
+
+            logger.debug(f"Created {len(message_chunks)} chunks.")
+
+            # Process each chunk
+            for i, chunk in enumerate(message_chunks):
+                chunk_tokens = count_tokens(chunk)
+                logger.debug(f"Processing chunk {i + 1}/{len(message_chunks)} with {chunk_tokens} tokens.")
+                if chunk_tokens > MAX_TOKEN_LIMIT:
+                    logger.warning(f"Chunk {i + 1} still exceeds {MAX_TOKEN_LIMIT} tokens after pre-split.")
+                    # This shouldn't happen with pre-splitting, but log it for debugging
+                response = gen1.call_ollama(chunk, user_settings.get("MAX_TOKENS", 20000))
+                all_responses.append(response)
+                logger.debug(f"Response received for chunk {i + 1}.")
+        else:
+            logger.debug("Tokens under limit. Processing normally.")
+            response = gen1.call_ollama(messages, user_settings.get("MAX_TOKENS", 20000))
+            all_responses.append(response)
+
+        logger.debug(f"Total LLM responses collected: {len(all_responses)}")
+
+        # Step 6: Format the combined responses
+        logger.debug("Step 6: Formatting the combined LLM responses.")
+        combined_response = "\n".join(all_responses)
+        formatted_response = format_response(combined_response)
 
         # Step 7: Detect the language of the response
         logger.debug("Step 7: Detecting the language of the response.")
         try:
-            detected_language = detect(formatted_response)  # Detect language (e.g., 'en', 'ar', 'fr')
+            detected_language = detect(formatted_response)
             logger.debug(f"Detected language: {detected_language}")
         except LangDetectException:
             detected_language = "unknown"

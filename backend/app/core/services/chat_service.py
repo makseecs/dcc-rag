@@ -2,7 +2,7 @@ from typing import List
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
 from app.core.config import db
-from app.core.services.llm_services import call_llm, query_collection
+from app.core.services.llm_services import call_llm
 from app.core.config import settings
 from bson import ObjectId
 from typing import Optional

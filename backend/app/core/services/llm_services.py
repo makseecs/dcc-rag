@@ -5,25 +5,24 @@ import uuid
 import re
 import requests
 import logging
-import tiktoken
 import json
-from io import StringIO
+import ollama
+import tiktoken
+
 from typing import List, Optional, Tuple, Union, Dict
 from datetime import datetime
-from passlib.context import CryptContext 
-import chromadb
-import ollama
+
 from langchain_community.document_loaders import PyMuPDFLoader
 from langchain_core.documents import Document
-from langchain_ollama import OllamaEmbeddings
 from langdetect import detect, LangDetectException
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import CrossEncoder
-from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
+from bson import ObjectId
+
+from app.core.services.knowledge_base_service import retrieve_relevant_chunks
 from app.core.config import settings, db
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
-from bson import ObjectId
 
 sessions: dict[str, ChatMessage] = {}
 ollama.base_url = settings.OLLAMA_URL
@@ -126,44 +125,6 @@ async def process_document(file_content: bytes, user_id: str) -> List[Document]:
         return text_splitter.split_documents(docs)
     finally:
         os.unlink(temp_file_path)
-
-def get_vector_collection(collection_name: str) -> chromadb.Collection:
-    ollama_ef = OllamaEmbeddingFunction(url= settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
-    chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
-    return chroma_client.get_or_create_collection(name=collection_name, embedding_function=ollama_ef, metadata={"hnsw:space": "cosine"})
-
-def add_to_vector_collection(splits: List[Document], collection_name: str, file_name: str):
-    """
-    Add document chunks and their embeddings to ChromaDB.
-    """
-    # Initialize ChromaDB collection
-    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
-    chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
-    collection = chroma_client.get_or_create_collection(
-        name=collection_name,
-        embedding_function=ollama_ef,
-        metadata={"hnsw:space": "cosine"}
-    )
-
-    # Prepare data for upsert
-    documents = [split.page_content for split in splits]
-    metadatas = [{"source": file_name, **split.metadata} for split in splits]
-    ids = [f"{file_name}_{i}" for i in range(len(splits))]
-
-    # Upsert into ChromaDB
-    collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
-
-async def query_collection(prompt: str, collection_name: str, user_id: str) -> dict:
-    """
-    Query the vector database for relevant chunks of information.
-    """
-    collection = get_vector_collection(collection_name)
-    # Fetch user-specific settings
-    user_settings = await get_user_chat_settings(user_id)
-    response = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5))
-    return {
-        "results": response.get("documents", [[]])[0]  # Extract the list of documents
-    }
 
 def count_tokens(text):
     """
@@ -306,7 +267,7 @@ async def call_llm(
         
         kb_ids = chat.get("shared_knowledge_bases", [])
         logger.debug(f"Knowledge base IDs associated with the chat: {kb_ids}")
-        query = {"chat_id": chat_id}
+        query = {"chat_id": chat_id, "deactivated": False}
         if doc_id:
             query = {"_id": ObjectId(doc_id)}
         knowledge_bases = await db.knowledge_bases.find(query).to_list(None)
@@ -320,12 +281,15 @@ async def call_llm(
         collection_name = f"chat_{chat_id}"
         user_settings = await get_user_chat_settings(user_id=chat["user_id"])
         
+        doc_names = [doc['name'] for doc in knowledge_bases]
+        print("Retrieved Doc names", doc_names)
+        
         if doc_id:
             context = kb_content
             chat_history = []
         else:
             try:
-                rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
+                rag_results = await retrieve_relevant_chunks(prompt, collection_name, doc_names)
                 logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
             except Exception as e:
                 logger.error(f"Error retrieving relevant chunks: {str(e)}")
@@ -459,41 +423,6 @@ async def call_llm(
         logger.error(f"An error occurred in call_llm: {str(e)}", exc_info=True)
         raise
 
-
-async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_settings: dict) -> List[str]:
-    """
-    Retrieve relevant chunks from the vector database based on the user's prompt.
-    Exclude chunks where 'deactivated' is True in the metadata.
-    """
-    try:
-        print("Retrieving relevant chunks from collection:", collection_name)
-        # Get the vector collection
-        collection = get_vector_collection(collection_name)
-        # Fetch user-specific settings
-        top_n_results = user_settings.get("TOP_N_RESULTS", 5)
-        
-        # Query the collection for relevant chunks
-        results = collection.query(
-            query_texts=[prompt],
-            n_results=top_n_results,
-            include=["documents", "metadatas"]  # Include metadata to filter deactivated chunks
-        )
-        
-        # Extract the list of relevant chunks and their metadata
-        documents = results.get("documents", [[]])[0]
-        metadatas = results.get("metadatas", [[]])[0]
-        
-        # Filter out chunks where 'deactivated' is True
-        filtered_chunks = [
-            doc for doc, meta in zip(documents, metadatas)
-            if not meta.get("deactivated", False)  # Only include chunks with deactivated: False
-        ]
-        
-        return filtered_chunks
-    
-    except Exception as e:
-        print(f"Error retrieving relevant chunks: {str(e)}")
-        return []
 
 def format_response(content: str) -> str:
     # Handle LLM output and format into Markdown (paragraphs, numbered lists, bold text)

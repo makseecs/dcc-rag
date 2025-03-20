@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     MAX_TOKENS: int = 120000
     TEMPERATURE: float = 0.7
     TOP_P: float = 0.9
-    TOP_K: int = 0
+    TOP_K: int = 10
     MODEL_NAME: str = "llama3.1"
     LLM_URL_EMBEDDINGS: str = "http://192.168.1.149:11434/api/embeddings"
     OLLAMA_URL: str = "http://192.168.1.149:11434"
@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6380"
     CHROMA_PATH: str = "./demo-rag-chroma"
     HISTORY_SIZE: int = 5
-    TOKENS_LIMIT: int = 10000
+    TOKENS_LIMIT: int = 100000
 
     # MongoDB Configuration
     MONGO_URI: str = os.getenv("MONGO_URI", "mongodb://localhost:27017")

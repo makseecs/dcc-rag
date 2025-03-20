@@ -51,7 +51,8 @@ async def upload_document_endpoint(
             user_id=user_id,
             file_name=file.filename,
             file_content=file_content,
-            chat_id=chat_id 
+            chat_id=chat_id,
+            embedding_model_name="paraphrase-multilingual-MiniLM-L12-v2" 
         )
         return {"message": "Document uploaded successfully", "kb_id": kb_data["kb_id"]}
     except Exception as e:

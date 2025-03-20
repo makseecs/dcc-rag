@@ -1,33 +1,60 @@
 import os
 import tempfile
-
 from datetime import datetime
 from typing import List
 
+import faiss
+import numpy as np
+from pymongo import MongoClient
+from sentence_transformers import SentenceTransformer
+
 from app.core.models import KnowledgeBase
 from app.core.config import db, settings
-from app.core.services.llm_services import call_llm, get_user_chat_settings
 from app.core.services.document_processor import DocumentProcessor
 
 from langchain_community.document_loaders import PyMuPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
-from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
-from chromadb import PersistentClient
 from bson import ObjectId
 from langdetect import detect
 
-async def upload_document(user_id: str, file_name: str, file_content: bytes, chat_id: str) -> dict:
+
+# Define the path for storing FAISS index files
+FAISS_INDEX_DIR = os.path.join(os.getcwd(), "faiss_indexes")
+os.makedirs(FAISS_INDEX_DIR, exist_ok=True)  # Create the directory if it doesn't exist
+
+# Initialize MongoDB client
+mongo_client = MongoClient("mongodb://localhost:27017/")
+mongo_db = mongo_client["knowledge_base"]
+mongo_collection = mongo_db["documents"]
+
+# Define the path for storing FAISS index files
+FAISS_INDEX_DIR = os.path.join(os.getcwd(), "faiss_indexes")
+os.makedirs(FAISS_INDEX_DIR, exist_ok=True)  # Create the directory if it doesn't exist
+
+# Initialize MongoDB client
+mongo_client = MongoClient("mongodb://localhost:27017/")
+mongo_db = mongo_client["knowledge_base"]
+mongo_collection = mongo_db["documents"]
+
+def generate_embeddings(texts: list[str], model_name: str) -> list[list[float]]:
+    """
+    Generate embeddings for a list of text inputs using the specified embedding model.
+    """
+    embedding_model = SentenceTransformer(model_name)
+    return embedding_model.encode(texts).tolist()
+
+
+async def upload_document(user_id: str, file_name: str, file_content: bytes, chat_id: str, embedding_model_name: str) -> dict:
     """
     Process and store the uploaded document as a knowledge base.
     Supports PDF, TXT, DOC, DOCX, and image files (using OCR for images).
     Detects if the PDF content is Arabic and processes accordingly.
+    Embedding model name is provided by the frontend.
     """
-    
-
     # Save the file to the server first
     server_file_path = save_file_to_server(file_content, file_name, user_id)
-    
+
     processor = DocumentProcessor()
 
     # Create a temporary file to store the uploaded content
@@ -38,13 +65,10 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
     try:
         # Determine the file type and process accordingly
         if file_name.lower().endswith((".png", ".jpg", ".jpeg")):
-            # Process image files
             extracted_text = await processor.process_image(file_name, file_content)
         elif file_name.endswith(".pdf"):
-            # Process PDF files
             extracted_text = await processor.process_pdf(file_name, file_content)
         elif file_name.endswith(".txt"):
-            # Process TXT files
             extracted_text = processor.process_txt(file_content)
         else:
             raise ValueError("Unsupported file format. Only PDF, TXT, PNG, JPG, and JPEG files are allowed.")
@@ -56,49 +80,200 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
         loader = TextLoader(temp_file_path)
         documents = loader.load()
 
-        # Check if Document is arabic so do Pre-Processing with Camel_tools
+        # Detect language
         combined_text = "\n".join([doc.page_content for doc in documents])
         detected_language = detect(combined_text)
-
-        print("language detected: ", detected_language, documents)
-        # if detected_language == "ar":
+        print(f"Language detected: {detected_language}")
 
         # Split the document into chunks
         text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=settings.CHUNK_SIZE,
             chunk_overlap=settings.CHUNK_OVERLAP,
-            separators=["\n\n", "\n", ".", "?", "!", " ", ""]
+            separators=["\n\n", "\n", ".", "?", "!", " ", ""],
+            keep_separator=True
         )
         splits = text_splitter.split_documents(documents)
 
-        # Add metadata (e.g., file name) to each chunk
+        # Add metadata to each chunk
         for split in splits:
             split.metadata["file_name"] = file_name
-            split.metadata["server_path"] = server_file_path  # Add the server path to metadata
+            split.metadata["server_path"] = server_file_path
 
-        # Embed and store chunks in the vector database
-        collection_name = f"chat_{chat_id}"  # Collection tied to the chat
-        embed_and_store_chunks(splits, collection_name)
+        # Embed and store chunks in MongoDB + FAISS
+        collection_name = f"chat_{chat_id}"
+        embed_and_store_chunks(splits, collection_name, embedding_model_name)
 
         # Save the knowledge base to the database
         kb_data = KnowledgeBase(
             user_id=user_id,
-            chat_id=chat_id,  # Associate the knowledge base with the chat
+            chat_id=chat_id,
             name=file_name,
             content="\n".join([split.page_content for split in splits]),
             file_name=file_name,
-            file_path=server_file_path,  # Store the server file path
+            file_path=server_file_path,
             created_at=datetime.now(),
-            shared_with_chats=[chat_id],  # Automatically share with the associated chat
-            deactivated=False  # Default to False
+            shared_with_chats=[chat_id],
+            deactivated=False
         ).dict()
         result = await db.knowledge_bases.insert_one(kb_data)
         return {"kb_id": str(result.inserted_id)}
 
+    except Exception as e:
+        print(f"Error embedding and storing chunks: {str(e)}")
+        raise
     finally:
         # Clean up temporary files
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
+
+
+def embed_and_store_chunks(splits: List[Document], collection_name: str, embedding_model_name: str):
+    """
+    Embed the document chunks and store them in MongoDB.
+    Use FAISS for similarity search and save the FAISS index to /faiss_indexes.
+    Store the embedding model name in the metadata.
+    """
+    try:
+        # Generate embeddings for the chunks using the specified model
+        texts = [split.page_content for split in splits]
+        embeddings = generate_embeddings(texts, embedding_model_name)
+
+        # Store embeddings and metadata in MongoDB
+        documents = []
+        for i, (split, embedding) in enumerate(zip(splits, embeddings)):
+            # Add a unique ID for each chunk
+            doc_id = ObjectId()  # Generate a unique MongoDB ID
+            documents.append({
+                "_id": doc_id,
+                "text": split.page_content,
+                "embedding": embedding,
+                "metadata": {
+                    **split.metadata,
+                    "deactivated": False,
+                    "chat_id": collection_name,
+                    "embedding_model": embedding_model_name  # Store the embedding model name
+                }
+            })
+
+            # Add the MongoDB ID to the split's metadata for future reference
+            split.metadata["mongo_id"] = str(doc_id)
+
+        # Insert documents into MongoDB
+        mongo_collection.insert_many(documents)
+
+        # Build FAISS index
+        dimension = len(embeddings[0])  # Dimensionality of the embeddings
+        faiss_index = faiss.IndexFlatIP(dimension)  # Inner Product (cosine similarity)
+        embeddings_array = np.array(embeddings).astype('float32')
+
+        # Normalize embeddings for cosine similarity
+        faiss.normalize_L2(embeddings_array)
+        faiss_index.add(embeddings_array)
+
+        # Save FAISS index to the /faiss_indexes directory
+        faiss_index_path = os.path.join(FAISS_INDEX_DIR, f"{collection_name}_faiss.index")
+        faiss.write_index(faiss_index, faiss_index_path)
+
+        print(f"Successfully embedded and stored {len(documents)} chunks in MongoDB.")
+        print(f"FAISS index saved to: {faiss_index_path}")
+
+    except Exception as e:
+        print(f"Error embedding and storing chunks: {str(e)}")
+        raise
+
+
+async def retrieve_relevant_chunks(prompt: str, collection_name: str, embedding_model_name: str, top_k: int = 5) -> List[str]:
+    """
+    Retrieve relevant chunks from MongoDB + FAISS based on the user's prompt.
+    Exclude deactivated documents and filter by the specified embedding model name.
+    """
+    try:
+        # Generate embedding for the query text using the specified model
+        query_embedding = np.array(generate_embeddings([prompt], embedding_model_name)[0]).astype('float32')
+
+        # Load FAISS index from the /faiss_indexes directory
+        faiss_index_path = os.path.join(FAISS_INDEX_DIR, f"{collection_name}_faiss.index")
+        faiss_index = faiss.read_index(faiss_index_path)
+
+        # Perform similarity search
+        distances, indices = faiss_index.search(np.array([query_embedding]), top_k)
+
+        # Fetch all document IDs and their corresponding FAISS indices
+        all_docs = list(mongo_collection.find({}, {"_id": 1}))  # Fetch only the _id field
+        doc_ids = [doc["_id"] for doc in all_docs]
+
+        # Fetch corresponding documents from MongoDB
+        relevant_chunks = []
+        for i in indices[0]:
+            try:
+                doc_id = doc_ids[i]  # Get the document ID from the list
+                doc = mongo_collection.find_one({
+                    "_id": doc_id,
+                    "metadata.chat_id": collection_name,
+                    "metadata.deactivated": False,
+                    "metadata.embedding_model": embedding_model_name  # Filter by embedding model name
+                })
+                
+                if doc and "text" in doc:
+                    relevant_chunks.append(doc["text"])
+                else:
+                    print(f"Warning: Document not found or missing 'text' field for index {i}")
+            except IndexError:
+                print(f"Warning: Invalid index {i} in FAISS results")
+            except Exception as e:
+                print(f"Error processing index {i}: {str(e)}")
+
+        return relevant_chunks
+
+    except Exception as e:
+        print(f"Error performing vector search: {str(e)}")
+        raise
+    
+def vector_search(query_text: str, collection_name: str, top_k: int = 5):
+    """
+    Perform a vector similarity search using FAISS.
+    """
+    try:
+        # Generate embedding for the query text
+        query_embedding = np.array(generate_embeddings([query_text])[0]).astype('float32')
+
+        # Load FAISS index from disk
+        faiss_index = faiss.read_index(f"{collection_name}_faiss.index")
+
+        # Perform search
+        distances, indices = faiss_index.search(np.array([query_embedding]), top_k)
+
+        # Fetch corresponding documents from MongoDB
+        results = []
+        for i in indices[0]:
+            doc = mongo_collection.find_one({"_id": ObjectId(list(mongo_collection.find())[i]["_id"])})
+            results.append({
+                "text": doc["text"],
+                "metadata": doc["metadata"],
+                "distance": float(distances[0][i])
+            })
+
+        return results
+
+    except Exception as e:
+        print(f"Error performing vector search: {str(e)}")
+        raise
+
+
+def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> str:
+    """
+    Save the uploaded file to the server's filesystem under uploads/knowledge-base folder.
+    """
+    # Create the directory structure if it doesn't exist
+    upload_dir = os.path.join(settings.BASE_DIR, "uploads", "knowledge-base")
+    os.makedirs(upload_dir, exist_ok=True)
+
+    # Save the file
+    file_path = os.path.join(upload_dir, file_name)
+    with open(file_path, "wb") as f:
+        f.write(file_content)
+
+    return file_path
                       
 async def toggle_knowledge_base(user_id: str, kb_id: str, deactivate: bool = True):
     """
@@ -115,7 +290,8 @@ async def toggle_knowledge_base(user_id: str, kb_id: str, deactivate: bool = Tru
     )
     chat_id = kb["chat_id"]
     collection_name = f"chat_{chat_id}"  
-    update_collection_deactivation(collection_name, deactivate)
+    doc_name = kb["name"]
+    update_collection_deactivation(collection_name, deactivate, doc_name)
 
     
 async def get_user_knowledge_bases(user_id: str) -> list:
@@ -163,198 +339,25 @@ async def remove_knowledge_base_from_chat(user_id: str, kb_id: str, chat_id: str
     await db.knowledge_bases.delete_one({"_id": ObjectId(kb_id)})
 
 
-def process_and_split_document(file_content: bytes, file_name: str) -> List[Document]:
-    """
-    Process the uploaded document, split it into chunks, and return as a list of Documents.
-    """
-    # Save the file temporarily
-    with tempfile.NamedTemporaryFile("wb", suffix=".pdf", delete=False) as temp_file:
-        temp_file.write(file_content)
-        temp_file_path = temp_file.name
 
+def update_collection_deactivation(collection_name: str, deactivated: bool, doc_name: str):
+    """
+    Deactivate or activate all chunks in a specific MongoDB collection by setting the 'deactivated' field.
+    """
+    print('Deactivating document:', doc_name)
     try:
-        # Load the document
-        loader = PyMuPDFLoader(temp_file_path)
-        documents = loader.load()
-
-        # Split the document into smaller chunks
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=settings.CHUNK_SIZE,
-            chunk_overlap=settings.CHUNK_OVERLAP,
-            separators=["\n\n", "\n", ".", "?", "!", " ", ""]
-        )
-        splits = text_splitter.split_documents(documents)
-
-        # Add metadata (e.g., file name) to each chunk
-        for split in splits:
-            split.metadata["file_name"] = file_name
-
-        return splits
-    finally:
-        os.unlink(temp_file_path)
-
-def embed_and_store_chunks(splits: List[Document], collection_name: str):
-    """
-    Embed the document chunks and store them in a vector database.
-    Include a 'deactivated' field in the metadata for future filtering.
-    """
-    # Initialize embeddings and vector store
-    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
-    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
-    collection = chroma_client.get_or_create_collection(
-        name=collection_name,
-        embedding_function=ollama_ef,
-        metadata={"hnsw:space": "cosine"}
-    )
-
-    # Prepare data for upsert
-    documents = [split.page_content for split in splits]
-    
-    # Add 'deactivated: False' to each chunk's metadata
-    metadatas = [
-        {**split.metadata, "deactivated": False}  # Default to False
-        for split in splits
-    ]
-    
-    # Generate unique IDs for each chunk
-    ids = [f"{split.metadata['file_name']}_{i}" for i, split in enumerate(splits)]
-
-    # Upsert chunks into the collection
-    collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
-
-async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_id: str) -> List[str]:
-    """
-    Retrieve relevant chunks from the vector database based on the user's prompt.
-    Exclude deactivated documents.
-    """
-    # Get the vector collection
-    collection = get_vector_collection(collection_name)
-
-    # Fetch user-specific settings
-    user_settings = await get_user_chat_settings(user_id)
-
-    # Query the collection for relevant chunks
-    results = collection.query(
-        query_texts=[prompt],
-        n_results=user_settings.get("TOP_N", 5),
-        where={"deactivated": False}  # Exclude deactivated documents
-    )
-    relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
-    return relevant_chunks
-
-
-def get_vector_collection(collection_name: str):
-    """
-    Get or create a ChromaDB collection for storing embeddings.
-    """
-    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
-    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
-    return chroma_client.get_or_create_collection(
-        name=collection_name,
-        embedding_function=ollama_ef,
-        metadata={"hnsw:space": "cosine"}
-    )
-
-def update_collection_deactivation(collection_name: str, deactivated: bool):
-    """
-    Deactivate all chunks in a specific ChromaDB collection by setting the 'deactivated' field to True or False.
-    """
-    # Initialize the ChromaDB client
-    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
-
-    # Get the collection
-    collection = chroma_client.get_collection(name=collection_name)
-
-    if not collection:
-        raise ValueError(f"Collection '{collection_name}' not found.")
-
-    try:
-        # Fetch all chunks (documents, embeddings, and metadata) from the collection
-        all_data = collection.get(include=["documents", "embeddings", "metadatas"])
-
-        # Extract the data
-        ids = all_data["ids"]  # IDs are always returned by default
-        documents = all_data["documents"]
-        embeddings = all_data["embeddings"]
-        metadatas = all_data["metadatas"]
-
-        # Update the 'deactivated' field in the metadata for each chunk
-        updated_metadatas = [
-            {**meta, "deactivated": deactivated}  # Set 'deactivated' to True or False
-            for meta in metadatas
-        ]
-
-        # Clear the existing collection data
-        collection.delete(ids=ids)
-
-        # Re-upsert the updated chunks back into the collection
-        collection.upsert(
-            ids=ids,
-            documents=documents,
-            embeddings=embeddings,
-            metadatas=updated_metadatas
+        # Update the 'deactivated' field in the metadata for all documents in the collection
+        mongo_collection.update_many(
+            {'metadata.file_name': doc_name, 'metadata.chat_id': collection_name },  # Match all documents
+            {"$set": {"metadata.deactivated": deactivated}}
         )
 
         print(f"All chunks in collection '{collection_name}' have been {'deactivated' if deactivated else 'activated'}.")
 
     except Exception as e:
-        print(f"Error deactivating chunks in collection '{collection_name}': {str(e)}")
+        print(f"Error updating 'deactivated' status in collection '{collection_name}': {str(e)}")
         raise
-        
-async def generate_response_with_rag(chat_id: str, prompt: str, user_id: str) -> str:
-    """
-    Generate a response using RAG (Retrieval-Augmented Generation).
-    """
-    collection_name = f"chat_{chat_id}"  # Collection tied to the chat
-
-    # Step 1: Retrieve relevant chunks from the vector database
-    relevant_chunks = await (prompt, collection_name, user_id)
-
-    if not relevant_chunks:
-        return "I cannot find this in my knowledge base."
-
-    # Step 2: Augment the prompt with the retrieved context
-    context = "\n".join(relevant_chunks)
-    augmented_prompt = f"Context: {context}\n\nQuestion: {prompt}"
-
-    # Step 3: Send the augmented prompt to the LLM for generation
-    try:
-        response = await call_llm(context=context, prompt=prompt)
-        return response
-    except Exception as e:
-        raise ValueError(f"Failed to generate response: {str(e)}")
-
-
-def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> str:
-    """
-    Save the uploaded file to the server's filesystem under uploads/knowledge-base folder.
     
-    Args:
-        file_content: The binary content of the file
-        file_name: The name of the file
-        user_id: The ID of the user uploading the file
-        
-    Returns:
-        str: The path where the file was saved
-    """
-    
-
-    # Create the directory structure if it doesn't exist
-    upload_dir = os.path.join(settings.BASE_DIR,"uploads", "knowledge-base")
-   
-    os.makedirs(upload_dir, exist_ok=True)
-    
-    # Generate a unique filename to avoid overwriting existing files
-    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    unique_filename = f"{timestamp}_{file_name}"
-    file_path = os.path.join(upload_dir, unique_filename)
-    
-    # Save the file
-    with open(file_path, "wb") as f:
-        f.write(file_content)
-    
-    return file_path
-
 
 async def preview_document(user_id: str, kb_id: str) -> str:
     """

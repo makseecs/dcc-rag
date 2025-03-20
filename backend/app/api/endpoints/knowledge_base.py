@@ -2,6 +2,7 @@
 
 
 from typing import List
+from app.core.config import settings
 from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status, Header, Form, Query
@@ -52,7 +53,7 @@ async def upload_document_endpoint(
             file_name=file.filename,
             file_content=file_content,
             chat_id=chat_id,
-            embedding_model_name="paraphrase-multilingual-MiniLM-L12-v2" 
+            embedding_model_name=settings.EMBEDDING_MODEL 
         )
         return {"message": "Document uploaded successfully", "kb_id": kb_data["kb_id"]}
     except Exception as e:

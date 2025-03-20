@@ -2,7 +2,9 @@ import os
 import tempfile
 from datetime import datetime
 from typing import List
+from sklearn.decomposition import PCA
 
+import json
 import faiss
 import numpy as np
 from pymongo import MongoClient
@@ -28,28 +30,51 @@ mongo_client = MongoClient("mongodb://localhost:27017/")
 mongo_db = mongo_client["knowledge_base"]
 mongo_collection = mongo_db["documents"]
 
-# Define the path for storing FAISS index files
-FAISS_INDEX_DIR = os.path.join(os.getcwd(), "faiss_indexes")
-os.makedirs(FAISS_INDEX_DIR, exist_ok=True)  # Create the directory if it doesn't exist
+# Initialize embedding model
 
-# Initialize MongoDB client
-mongo_client = MongoClient("mongodb://localhost:27017/")
-mongo_db = mongo_client["knowledge_base"]
-mongo_collection = mongo_db["documents"]
 
-def generate_embeddings(texts: list[str], model_name: str) -> list[list[float]]:
+
+def generate_embeddings(texts: list[str], model_name: str, reduce_dimensions: bool = False) -> list[list[float]]:
     """
     Generate embeddings for a list of text inputs using the specified embedding model.
+    Optionally reduce dimensions using PCA for optimization, but skip PCA for single samples.
     """
     embedding_model = SentenceTransformer(model_name)
-    return embedding_model.encode(texts).tolist()
+    embeddings = embedding_model.encode(texts)
 
+    if reduce_dimensions and len(texts) > 1:  # Only apply PCA if there are multiple samples
+        # Convert embeddings to a NumPy array
+        embeddings_array = np.array(embeddings)
+
+        # Dynamically determine the maximum allowable n_components
+        n_samples, n_features = embeddings_array.shape
+        max_components = min(n_samples, n_features)
+
+        # Set n_components to the smaller of 768 or max_components
+        n_components = min(384, max_components)  # Changed from max to min to avoid exceeding features
+
+        # Apply PCA for dimensionality reduction
+        if n_components > 1:  # Ensure n_components > 1 for PCA to work
+            try:
+                pca = PCA(n_components=n_components)
+                embeddings_array = pca.fit_transform(embeddings_array)
+            except Exception as e:
+                print(f"PCA failed: {str(e)}. Returning original embeddings.")
+                return embeddings.tolist()
+
+            # Convert back to a list of lists
+            embeddings = embeddings_array.tolist()
+        else:
+            print("Warning: n_components <= 1, skipping PCA.")
+    elif reduce_dimensions and len(texts) <= 1:
+        print("Warning: PCA skipped for single sample.")
+
+    return embeddings
 
 async def upload_document(user_id: str, file_name: str, file_content: bytes, chat_id: str, embedding_model_name: str) -> dict:
     """
     Process and store the uploaded document as a knowledge base.
     Supports PDF, TXT, DOC, DOCX, and image files (using OCR for images).
-    Detects if the PDF content is Arabic and processes accordingly.
     Embedding model name is provided by the frontend.
     """
     # Save the file to the server first
@@ -136,13 +161,14 @@ def embed_and_store_chunks(splits: List[Document], collection_name: str, embeddi
     try:
         # Generate embeddings for the chunks using the specified model
         texts = [split.page_content for split in splits]
-        embeddings = generate_embeddings(texts, embedding_model_name)
+        embeddings = generate_embeddings(texts, embedding_model_name, reduce_dimensions=True)
 
         # Store embeddings and metadata in MongoDB
         documents = []
+        doc_ids = []  # To maintain order for FAISS
         for i, (split, embedding) in enumerate(zip(splits, embeddings)):
-            # Add a unique ID for each chunk
-            doc_id = ObjectId()  # Generate a unique MongoDB ID
+            doc_id = ObjectId()
+            doc_ids.append(doc_id)  # Track order
             documents.append({
                 "_id": doc_id,
                 "text": split.page_content,
@@ -151,78 +177,96 @@ def embed_and_store_chunks(splits: List[Document], collection_name: str, embeddi
                     **split.metadata,
                     "deactivated": False,
                     "chat_id": collection_name,
-                    "embedding_model": embedding_model_name  # Store the embedding model name
+                    "embedding_model": embedding_model_name
                 }
             })
-
-            # Add the MongoDB ID to the split's metadata for future reference
             split.metadata["mongo_id"] = str(doc_id)
 
-        # Insert documents into MongoDB
         mongo_collection.insert_many(documents)
 
-        # Build FAISS index
-        dimension = len(embeddings[0])  # Dimensionality of the embeddings
-        faiss_index = faiss.IndexFlatIP(dimension)  # Inner Product (cosine similarity)
-        embeddings_array = np.array(embeddings).astype('float32')
+        # Build and save FAISS index
+        embeddings_array = np.array([doc["embedding"] for doc in documents]).astype('float32')
+        dimension = embeddings_array.shape[1]
+        nlist = min(100, len(documents))
 
-        # Normalize embeddings for cosine similarity
+        if len(documents) < nlist:
+            faiss_index = faiss.IndexFlatIP(dimension)
+        else:
+            quantizer = faiss.IndexFlatIP(dimension)
+            faiss_index = faiss.IndexIVFFlat(quantizer, dimension, nlist, faiss.METRIC_INNER_PRODUCT)
+            faiss_index.train(embeddings_array)
+
         faiss.normalize_L2(embeddings_array)
         faiss_index.add(embeddings_array)
 
-        # Save FAISS index to the /faiss_indexes directory
+        # Save FAISS index and ID mapping
         faiss_index_path = os.path.join(FAISS_INDEX_DIR, f"{collection_name}_faiss.index")
         faiss.write_index(faiss_index, faiss_index_path)
 
-        print(f"Successfully embedded and stored {len(documents)} chunks in MongoDB.")
+        # Save ID mapping for consistency
+        id_mapping_path = os.path.join(FAISS_INDEX_DIR, f"{collection_name}_id_mapping.json")
+        with open(id_mapping_path, 'w') as f:
+            json.dump([str(doc_id) for doc_id in doc_ids], f)
+
         print(f"FAISS index saved to: {faiss_index_path}")
+        print(f"ID mapping saved to: {id_mapping_path}")
 
     except Exception as e:
         print(f"Error embedding and storing chunks: {str(e)}")
         raise
 
 
-async def retrieve_relevant_chunks(prompt: str, collection_name: str, embedding_model_name: str, top_k: int = 5) -> List[str]:
+async def retrieve_relevant_chunks(prompt: str, collection_name: str, embedding_model_name: str, doc_names: list[str]) -> List[str]:
     """
     Retrieve relevant chunks from MongoDB + FAISS based on the user's prompt.
     Exclude deactivated documents and filter by the specified embedding model name.
     """
     try:
         # Generate embedding for the query text using the specified model
-        query_embedding = np.array(generate_embeddings([prompt], embedding_model_name)[0]).astype('float32')
+        query_embedding = generate_embeddings([prompt], embedding_model_name, reduce_dimensions=True)[0]
+        query_embedding = np.array([query_embedding]).astype('float32')
+
+        # Normalize query embedding to match stored embeddings
+        faiss.normalize_L2(query_embedding)
 
         # Load FAISS index from the /faiss_indexes directory
         faiss_index_path = os.path.join(FAISS_INDEX_DIR, f"{collection_name}_faiss.index")
+        if not os.path.exists(faiss_index_path):
+            raise FileNotFoundError(f"FAISS index not found at {faiss_index_path}")
         faiss_index = faiss.read_index(faiss_index_path)
 
         # Perform similarity search
-        distances, indices = faiss_index.search(np.array([query_embedding]), top_k)
+        distances, indices = faiss_index.search(query_embedding, settings.TOP_K)
+        print(f"FAISS search returned distances: {distances[0]}, indices: {indices[0]}")
 
-        # Fetch all document IDs and their corresponding FAISS indices
-        all_docs = list(mongo_collection.find({}, {"_id": 1}))  # Fetch only the _id field
-        doc_ids = [doc["_id"] for doc in all_docs]
+        # Fetch all documents with their IDs and embeddings to ensure correct mapping
+        all_docs = list(mongo_collection.find(
+            {
+                "metadata.chat_id": collection_name,
+                "metadata.deactivated": False,
+                "metadata.embedding_model": embedding_model_name,
+                "metadata.file_name": {"$in": doc_names}
+            },
+            {"_id": 1, "text": 1, "metadata": 1}
+        ))
+        print(f"Found {len(all_docs)} documents in MongoDB matching filters")
 
-        # Fetch corresponding documents from MongoDB
+        # Create a mapping of FAISS index to MongoDB document
+        doc_map = {i: doc for i, doc in enumerate(all_docs)}
+
+        # Fetch relevant chunks based on FAISS indices
         relevant_chunks = []
-        for i in indices[0]:
-            try:
-                doc_id = doc_ids[i]  # Get the document ID from the list
-                doc = mongo_collection.find_one({
-                    "_id": doc_id,
-                    "metadata.chat_id": collection_name,
-                    "metadata.deactivated": False,
-                    "metadata.embedding_model": embedding_model_name  # Filter by embedding model name
-                })
-                
-                if doc and "text" in doc:
-                    relevant_chunks.append(doc["text"])
-                else:
-                    print(f"Warning: Document not found or missing 'text' field for index {i}")
-            except IndexError:
-                print(f"Warning: Invalid index {i} in FAISS results")
-            except Exception as e:
-                print(f"Error processing index {i}: {str(e)}")
+        for idx in indices[0]:
+            if idx < 0 or idx >= len(doc_map):
+                print(f"Warning: FAISS index {idx} out of range (max: {len(doc_map) - 1})")
+                continue
+            doc = doc_map.get(idx)
+            if doc and "text" in doc:
+                relevant_chunks.append(doc["text"])
+            else:
+                print(f"Warning: No document found for FAISS index {idx}")
 
+        print(f"Retrieved {len(relevant_chunks)} relevant chunks")
         return relevant_chunks
 
     except Exception as e:

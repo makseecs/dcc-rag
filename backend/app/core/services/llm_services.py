@@ -47,35 +47,7 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)  # Suppress HTTP client l
 logging.getLogger("aiohttp").setLevel(logging.WARNING)  # Suppress aiohttp logs
 logging.getLogger("asyncio").setLevel(logging.WARNING)  # Suppress asyncio logs
 
-system_prompt = """
-Instructions:  
-
-You are an AI assistant tasked with providing detailed, accurate, and well-formatted responses based solely on the information provided in the given context. Follow these rules strictly: 
-
-    Analyze the Context:    
-        Carefully review the provided context to identify key information directly related to the user's question.
-        Use only the information explicitly present in the context. Do not include any external knowledge or assumptions.
-         
-
-    Formatting Rules:    
-        Format your response using Markdown syntax as follows:
-            Use # for headings or emphasis.
-            Use ## for subheadings or additional emphasis
-            Use ** for bold text.
-            Use * for italic text.
-            Use - for lists or key points.
-            Use Single newlines (\n) to separate sections.
-            Use proper grammar, punctuation, and spacing.       
-
-    Response Guidelines:    
-        If the context contains relevant information, provide a clear, concise, and well-structured response.
-        If the context does not contain sufficient information to answer the question, respond with:
-        "I cannot find this in my knowledge base." 
-         
-
-    Summary Requirement:    
-        Provide a summary at the end of your response that is directly related to the question. Ensure the summary is brief, clear, and captures the essence of the answer.
-        """
+system_prompt = settings.SYSTEM_PROMPT
 
 # def get_redis_store() -> Optional[RedisVectorStore]:
 #     try:
@@ -243,7 +215,8 @@ async def call_llm(
     chat_id: str,
     chat_history: List[Union["ChatMessage", dict]] = None,
     session_id: str = None,
-    doc_id: str = None
+    doc_id: str = None,
+    embedding_model_name: str = settings.EMBEDDING_MODEL,
 ) -> dict:
     """
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
@@ -289,7 +262,7 @@ async def call_llm(
             chat_history = []
         else:
             try:
-                rag_results = await retrieve_relevant_chunks(prompt, collection_name, doc_names)
+                rag_results = await retrieve_relevant_chunks(prompt, collection_name,embedding_model_name, doc_names)
                 logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
             except Exception as e:
                 logger.error(f"Error retrieving relevant chunks: {str(e)}")
@@ -416,7 +389,9 @@ async def call_llm(
         logger.debug("Step 9: Returning the final result.")
         return {
             "formatted_response": formatted_response,
-            "language": detected_language
+            "language": detected_language,
+            "context": context,
+            "total_tokens": total_tokens
         }
 
     except Exception as e:

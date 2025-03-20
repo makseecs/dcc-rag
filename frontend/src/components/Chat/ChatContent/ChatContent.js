@@ -179,6 +179,7 @@ const ChatContent = ({ chat, fetchChats }) => {
           timestamp: new Date().toISOString(),
         },
       ]);
+      console.log("response of chat:", response);
       setMessageInput("");
     } catch (error) {
       console.error(

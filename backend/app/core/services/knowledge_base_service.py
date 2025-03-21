@@ -1,5 +1,7 @@
 import os
 import tempfile
+import requests
+
 from datetime import datetime
 from typing import List
 from sklearn.decomposition import PCA
@@ -34,32 +36,55 @@ mongo_collection = mongo_db["documents"]
 
 
 
-def generate_embeddings(texts: list[str], model_name: str, reduce_dimensions: bool = False) -> list[list[float]]:
+def generate_embeddings(texts: list[str], model_name: str) -> list[list[float]]:
     """
-    Generate embeddings for a list of text inputs using the specified embedding model.
-    Optionally reduce dimensions using PCA for optimization.
+    Generate embeddings for a list of text inputs using the Ollama embedding endpoint.
+    Normalize embeddings for cosine similarity.
     """
-    embedding_model = SentenceTransformer(model_name)
-    embeddings = embedding_model.encode(texts)
+    # Define the Ollama embedding endpoint
+    embedding_url = f"{settings.LLM_URL_EMBEDDINGS}"
 
-    if reduce_dimensions and len(texts) > 1:
+    # Prepare the request payload
+    payload = {
+        "model": model_name,
+        "input": texts
+    }
+
+    try:
+        # Send the request to the Ollama embedding endpoint
+        response = requests.post(embedding_url, json=payload)
+        response.raise_for_status()  # Raise an exception for HTTP errors
+
+        # Parse the response JSON
+        response_data = response.json()
+        
+        print(f"Ollama response: {response_data}")
+
+        # Validate the response structure
+        if "data" not in response_data:
+            raise ValueError("Invalid response from Ollama embedding endpoint: 'data' key is missing.")
+
+        # Extract embeddings from the response
+        embeddings = response_data["data"]
+
         # Convert embeddings to a NumPy array
-        embeddings_array = np.array(embeddings)
+        embeddings_array = np.array([item["embedding"] for item in embeddings]).astype('float32')
 
-        # Dynamically determine the maximum allowable n_components
-        n_samples, n_features = embeddings_array.shape
-        max_components = min(n_samples, n_features)
-        n_components = min(256, max_components)
-
-        # Apply PCA for dimensionality reduction
-        pca = PCA(n_components=n_components)
-        embeddings_array = pca.fit_transform(embeddings_array)
+        # Normalize embeddings for cosine similarity
+        faiss.normalize_L2(embeddings_array)
 
         # Convert back to a list of lists
         embeddings = embeddings_array.tolist()
 
-    elif reduce_dimensions and len(texts) <= 1:
-        print("Warning: PCA skipped for single sample.")
+    except requests.exceptions.RequestException as e:
+        print(f"HTTP request failed: {str(e)}")
+        raise
+    except KeyError as e:
+        print(f"KeyError: Missing key in Ollama response - {str(e)}")
+        raise
+    except Exception as e:
+        print(f"Error generating embeddings: {str(e)}")
+        raise
 
     return embeddings
 
@@ -136,7 +161,8 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
             file_path=server_file_path,
             created_at=datetime.now(),
             shared_with_chats=[chat_id],
-            deactivated=False
+            deactivated=False,
+            embedding_modal=embedding_model_name
         ).dict()
         result = await db.knowledge_bases.insert_one(kb_data)
         return {"kb_id": str(result.inserted_id)}
@@ -153,11 +179,12 @@ def embed_and_store_chunks(splits: List[Document], collection_name: str, embeddi
     """
     Embed the document chunks and store them in MongoDB.
     Use FAISS for similarity search and save the FAISS index to /faiss_indexes.
+    Store the embedding model name in the metadata.
     """
     try:
         # Generate embeddings for the chunks using the specified model
         texts = [split.page_content for split in splits]
-        embeddings = generate_embeddings(texts, embedding_model_name, reduce_dimensions=True)
+        embeddings = generate_embeddings(texts, embedding_model_name)
 
         # Store embeddings and metadata in MongoDB
         documents = []
@@ -182,9 +209,9 @@ def embed_and_store_chunks(splits: List[Document], collection_name: str, embeddi
 
         # Build and save FAISS index
         embeddings_array = np.array([doc["embedding"] for doc in documents]).astype('float32')
-        dimension = embeddings_array.shape[1]
-        nlist = min(100, len(documents))
-        quantizer = faiss.IndexFlatIP(dimension)
+        dimension = embeddings_array.shape[1]  # Full embedding dimensionality
+        nlist = min(100, len(documents))  # Number of clusters for IVF
+        quantizer = faiss.IndexFlatIP(dimension)  # Inner Product (cosine similarity)
         faiss_index = faiss.IndexIVFFlat(quantizer, dimension, nlist, faiss.METRIC_INNER_PRODUCT)
         faiss_index.train(embeddings_array)
         faiss_index.add_with_ids(embeddings_array, np.array(doc_ids))  # Add IDs directly to FAISS
@@ -200,18 +227,17 @@ def embed_and_store_chunks(splits: List[Document], collection_name: str, embeddi
         print(f"Error embedding and storing chunks: {str(e)}")
         raise
 
-
-async def retrieve_relevant_chunks(prompt: str, collection_name: str, embedding_model_name: str, doc_names: list[str], top_k: int = 5) -> List[str]:
+async def retrieve_relevant_chunks(prompt: str, collection_name: str, embedding_model_name: str, doc_names: list[str]) -> List[str]:
     """
     Retrieve relevant chunks from MongoDB + FAISS based on the user's prompt.
     Exclude deactivated documents and filter by the specified embedding model name.
     """
     try:
-        # Generate embedding for the query text using the specified model
-        query_embedding = generate_embeddings([prompt], embedding_model_name, reduce_dimensions=True)[0]
+        # Generate embedding for the query text using the Ollama embedding endpoint
+        query_embedding = generate_embeddings([prompt], embedding_model_name)[0]
         query_embedding = np.array([query_embedding]).astype('float32')
 
-        # Normalize query embedding to match stored embeddings
+        # Normalize query embedding for cosine similarity
         faiss.normalize_L2(query_embedding)
 
         # Load FAISS index from the /faiss_indexes directory
@@ -219,12 +245,18 @@ async def retrieve_relevant_chunks(prompt: str, collection_name: str, embedding_
         faiss_index = faiss.read_index(faiss_index_path)
 
         # Perform similarity search
-        distances, indices = faiss_index.search(query_embedding, top_k)
+        distances, indices = faiss_index.search(query_embedding, settings.TOP_K)
+
+        # Fetch all document IDs and their corresponding FAISS indices
+        all_docs = list(mongo_collection.find({}, {"_id": 1}))  # Fetch only the _id field
+        doc_ids = [doc["_id"] for doc in all_docs]
 
         # Fetch corresponding documents from MongoDB
         relevant_chunks = []
         for i in indices[0]:
+            doc_id = doc_ids[i]  # Get the document ID from the list
             doc = mongo_collection.find_one({
+                "_id": doc_id,
                 "metadata.chat_id": collection_name,
                 "metadata.deactivated": False,
                 "metadata.embedding_model": embedding_model_name,

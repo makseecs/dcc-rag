@@ -216,7 +216,6 @@ async def call_llm(
     chat_history: List[Union["ChatMessage", dict]] = None,
     session_id: str = None,
     doc_id: str = None,
-    embedding_model_name: str = settings.EMBEDDING_MODEL,
 ) -> dict:
     """
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
@@ -257,12 +256,15 @@ async def call_llm(
         doc_names = [doc['name'] for doc in knowledge_bases]
         print("Retrieved Doc names", doc_names)
         
+        embedding_model_name = knowledge_bases[0].get("embedding_modal", settings.EMBEDDING_MODEL)
+        print("Embedding Model Used", embedding_model_name)
+        
         if doc_id:
             context = kb_content
             chat_history = []
         else:
             try:
-                rag_results = await retrieve_relevant_chunks(prompt, collection_name, embedding_model_name, doc_names, user_settings.get("TOP_N", 5))
+                rag_results = await retrieve_relevant_chunks(prompt, collection_name, embedding_model_name, doc_names)
                 logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
             except Exception as e:
                 logger.error(f"Error retrieving relevant chunks: {str(e)}")

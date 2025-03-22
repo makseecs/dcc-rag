@@ -18,6 +18,8 @@
 /frontend/.env
 /frontend/.DS_Store
 
+# FAISS Indexes
+/backend/faiss_indexes/
 # General
 *.log
 *.sqlite3

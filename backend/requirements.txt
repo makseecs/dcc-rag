@@ -25,3 +25,4 @@ langdetect==1.0.9
 python-jose
 python-multipart
 mammoth
+faiss-cpu==1.10.0

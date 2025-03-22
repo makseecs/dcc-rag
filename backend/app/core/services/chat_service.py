@@ -2,7 +2,7 @@ from typing import List
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
 from app.core.config import db
-from app.core.services.llm_services import call_llm, query_collection
+from app.core.services.llm_services import call_llm
 from app.core.config import settings
 from bson import ObjectId
 from typing import Optional
@@ -136,7 +136,12 @@ async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: st
     if result.modified_count == 0:
         raise ValueError("Failed to update chat messages")
 
-    return {"message": "Message added successfully", "response": llm_response ,"language": llm_res.get("language","en")}
+    return {"message": "Message added successfully", 
+            "response": llm_response ,
+            "language": llm_res.get("language","en"), 
+            "context": llm_res.get("context",{}),
+            "total_tokens": llm_res.get("total_tokens",0),
+            }
 
 
 # Knowledge Base Management Services

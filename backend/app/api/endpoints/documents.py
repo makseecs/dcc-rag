@@ -1,6 +1,6 @@
 from fastapi import APIRouter, UploadFile, HTTPException, Form, Header, status
 from app.core.services.auth_service import verify_token
-from app.core.services.llm_services import process_document, add_to_vector_collection
+from app.core.services.llm_services import process_document
 from app.core.models import DocumentUpload
 
 router = APIRouter()
@@ -43,7 +43,6 @@ async def upload_document(
     try:
         splits = process_document(content, user_id)
         collection_name = f"chat_{session_id}" if option == "Primary (Chat-Specific)" else "shared_knowledge"
-        add_to_vector_collection(splits, collection_name, file_name)
         return {"message": f"Data added to {'chat-specific' if option == 'Primary (Chat-Specific)' else 'shared'} knowledge base!"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Processing failed: {str(e)}")

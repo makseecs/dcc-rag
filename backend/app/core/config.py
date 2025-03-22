@@ -48,7 +48,7 @@ Provide a summary at the end of your response that is directly related to the qu
     MODEL_NAME: str = os.getenv("MODEL_NAME", "llama3.1")
     LLM_URL_EMBEDDINGS: str = os.getenv("LLM_URL_EMBEDDINGS", "http://192.168.1.149:11434/api/embeddings")
     OLLAMA_URL: str = os.getenv("OLLAMA_URL", "http://192.168.1.149:11434")
-    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "nomic-embed-text:latest")
+    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
     BATCH_SIZE: int = 50
     REDIS_URL: str = "redis://localhost:6380"
     CHROMA_PATH: str = os.getenv("CHROMA_PATH" ,"./demo-rag-chroma")

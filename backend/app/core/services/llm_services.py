@@ -250,7 +250,7 @@ async def call_llm(
 
         # Step 3: Retrieve relevant chunks using RAG
         logger.debug("Step 3: Retrieving relevant chunks using RAG.")
-        collection_name = f"chat_{chat_id}"
+        collection_name = chat_id
         user_settings = await get_user_chat_settings(user_id=chat["user_id"])
         
         doc_names = [doc['name'] for doc in knowledge_bases]
@@ -264,7 +264,7 @@ async def call_llm(
             chat_history = []
         else:
             try:
-                rag_results = await retrieve_relevant_chunks(prompt, collection_name, embedding_model_name, doc_names)
+                rag_results = await retrieve_relevant_chunks(prompt, collection_name,)
                 logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
             except Exception as e:
                 logger.error(f"Error retrieving relevant chunks: {str(e)}")

@@ -256,15 +256,16 @@ async def call_llm(
         doc_names = [doc['name'] for doc in knowledge_bases]
         print("Retrieved Doc names", doc_names)
         
-        embedding_model_name = knowledge_bases[0].get("embedding_modal", settings.EMBEDDING_MODEL)
-        print("Embedding Model Used", embedding_model_name)
+        if len(knowledge_bases) > 1:
+            embedding_model_name = knowledge_bases[0].get("embedding_modal", settings.EMBEDDING_MODEL)
+            print("Embedding Model Used", embedding_model_name)
         
         if doc_id:
             context = kb_content
             chat_history = []
         else:
             try:
-                rag_results = await retrieve_relevant_chunks(prompt, collection_name,)
+                rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_id=chat["user_id"])
                 logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
             except Exception as e:
                 logger.error(f"Error retrieving relevant chunks: {str(e)}")

@@ -61,6 +61,7 @@ class KnowledgeBase(BaseModel):
     name: str
     content: str
     file_name: str
+    embedding_modal: str
     file_path: Optional[str] = None
     created_at: datetime = datetime.utcnow()
     deactivated: bool = False

@@ -1,127 +1,297 @@
 import os
 import tempfile
+import requests
+import json
+import aiofiles
+import faiss
+import nltk
+from nltk.tokenize import sent_tokenize
 
 from datetime import datetime
-from typing import List
+from typing import List, Dict
+
+import numpy as np
+from pymongo import MongoClient
+from sentence_transformers import SentenceTransformer
+from bson import ObjectId
 
 from app.core.models import KnowledgeBase
 from app.core.config import db, settings
-from app.core.services.llm_services import call_llm, get_user_chat_settings
 from app.core.services.document_processor import DocumentProcessor
 
-from langchain_community.document_loaders import PyMuPDFLoader, TextLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_core.documents import Document
-from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
-from chromadb import PersistentClient
-from bson import ObjectId
-from langdetect import detect
+nltk.download('punkt')
 
-async def upload_document(user_id: str, file_name: str, file_content: bytes, chat_id: str) -> dict:
-    """
-    Process and store the uploaded document as a knowledge base.
-    Supports PDF, TXT, DOC, DOCX, and image files (using OCR for images).
-    Detects if the PDF content is Arabic and processes accordingly.
-    """
-    
+import logging
 
-    # Save the file to the server first
-    server_file_path = save_file_to_server(file_content, file_name, user_id)
-    
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+FAISS_INDEX_DIR = os.path.join(os.getcwd(), "faiss_indexes")
+os.makedirs(FAISS_INDEX_DIR, exist_ok=True)
+
+mongo_client = MongoClient(settings.MONGO_URI)
+mongo_db = mongo_client["knowledge_base"]
+mongo_collection = mongo_db["documents"]
+
+embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+DIMENSION = embedding_model.get_sentence_embedding_dimension()
+
+async def generate_embeddings(texts: List[str]) -> np.ndarray:
+    try:
+        embeddings = embedding_model.encode(
+            texts,
+            batch_size=32,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+            normalize_embeddings=True
+        )
+        logger.info(f"Generated embeddings for {len(texts)} texts. Shape: {embeddings.shape}")
+        return embeddings
+    except Exception as e:
+        logger.error(f"Error generating embeddings: {str(e)}")
+        raise
+
+async def split_document_into_chunks(documents: List[Dict], max_chunk_size: int = 500, similarity_threshold: float = 0.9) -> List[Dict]:
+    try:
+        chunked_docs = []
+        for doc in documents:
+            sentences = sent_tokenize(doc["content"])
+            current_chunk = []
+            current_length = 0
+            previous_embedding = None
+            sentence_embeddings = await generate_embeddings(sentences)
+            for i, (sentence, embedding) in enumerate(zip(sentences, sentence_embeddings)):
+                sentence_length = len(sentence)
+                if current_length + sentence_length > max_chunk_size and current_chunk:
+                    chunked_docs.append({
+                        "content": " ".join(current_chunk),
+                        "metadata": {
+                            **doc["metadata"],
+                            "chunk_id": len(chunked_docs),
+                            "timestamp": datetime.utcnow()
+                        }
+                    })
+                    current_chunk = [sentence]
+                    current_length = sentence_length
+                    previous_embedding = embedding
+                    continue
+                if previous_embedding is not None:
+                    similarity = np.dot(embedding, previous_embedding)
+                    if similarity < similarity_threshold and current_chunk:
+                        chunked_docs.append({
+                            "content": " ".join(current_chunk),
+                            "metadata": {
+                                **doc["metadata"],
+                                "chunk_id": len(chunked_docs),
+                                "timestamp": datetime.utcnow()
+                            }
+                        })
+                        current_chunk = [sentence]
+                        current_length = sentence_length
+                    else:
+                        current_chunk.append(sentence)
+                        current_length += sentence_length
+                else:
+                    current_chunk.append(sentence)
+                    current_length += sentence_length
+                previous_embedding = embedding
+            if current_chunk:
+                chunked_docs.append({
+                    "content": " ".join(current_chunk),
+                    "metadata": {
+                        **doc["metadata"],
+                        "chunk_id": len(chunked_docs),
+                        "timestamp": datetime.utcnow()
+                    }
+                })
+        logger.info(f"Split {len(documents)} documents into {len(chunked_docs)} chunks")
+        return chunked_docs
+    except Exception as e:
+        logger.error(f"Error splitting documents: {str(e)}")
+        raise
+
+async def upload_document(user_id: str, 
+                         file_name: str, 
+                         file_content: bytes, 
+                         chat_id: str,
+                         embedding_model_name: str
+                         ) -> Dict:
+    try:
+        extracted_text = await process_file(file_name, file_content)
+        server_file_path = await save_file_to_server(file_content, file_name, user_id)
+        
+        document = [{
+            "content": extracted_text,
+            "metadata": {
+                "user_id": user_id,
+                "file_name": file_name,
+                "chat_id": chat_id,
+                "created_at": datetime.utcnow()
+            }
+        }]
+
+        chunks = await split_document_into_chunks(document)
+        chunk_texts = [chunk["content"] for chunk in chunks]
+        embeddings = await generate_embeddings(chunk_texts)
+
+        # Store chunks and embeddings in 'embeddings' collection
+        embeddings_collection = db["embeddings"]
+        embeddings_to_store = []
+        now = datetime.utcnow()
+
+        for chunk, embedding in zip(chunks, embeddings):
+            doc_id = ObjectId()
+            embedding_doc = {
+                "_id": doc_id,
+                "text": chunk["content"],  # Store text here
+                "embedding": embedding.tolist(),
+                "chat_id": chat_id,
+                "user_id": user_id,
+                "deactivated": False,
+                "createdAt": now,
+                "updatedAt": now,
+                "metadata": chunk["metadata"]  # Keep metadata for additional info
+            }
+            embeddings_to_store.append(embedding_doc)
+
+        await embeddings_collection.insert_many(embeddings_to_store)
+
+        await _build_faiss_index(embeddings, [str(doc["_id"]) for doc in embeddings_to_store], chat_id)
+
+        kb_data = KnowledgeBase(
+            user_id=user_id,
+            chat_id=chat_id,
+            name=file_name,
+            content="\n".join([chunk["content"] for chunk in chunks]),
+            file_name=file_name,
+            file_path=server_file_path,
+            created_at=datetime.now(),
+            shared_with_chats=[chat_id],
+            deactivated=False,
+            embedding_modal=embedding_model_name or "all-MiniLM-L6-v2"
+        ).dict()
+        
+        result = await db.knowledge_bases.insert_one(kb_data)
+
+        # Ensure chat exists in 'chats' collection (create if not present)
+        chats_collection = db["chats"]
+        chat_exists = await chats_collection.find_one({"_id": ObjectId(chat_id), "user_id": user_id})
+        if not chat_exists:
+            await chats_collection.insert_one({
+                "_id": ObjectId(chat_id),
+                "user_id": user_id,
+                "title": file_name,  # Default title from file_name; adjust as needed
+                "messages": [],
+                "created_at": datetime.utcnow()
+            })
+
+        return {"kb_id": str(result.inserted_id)}
+    except Exception as e:
+        logger.error(f"Error processing document: {str(e)}")
+        raise
+
+async def _build_faiss_index(embeddings: np.ndarray, doc_ids: List[str], chat_id: str):
+    try:
+        embeddings = embeddings.astype('float32')
+        index = faiss.IndexHNSWFlat(DIMENSION, 32)
+        index.hnsw.efConstruction = 200
+        index.hnsw.efSearch = 64
+        index.add(embeddings)
+        os.makedirs("faiss_indexes", exist_ok=True)
+        index_path = f"faiss_indexes/{chat_id}_hnsw.index"
+        faiss.write_index(index, index_path)
+        mapping_path = f"faiss_indexes/{chat_id}_id_mapping.json"
+        async with aiofiles.open(mapping_path, 'w') as f:
+            await f.write(json.dumps(doc_ids))
+        logger.info(f"FAISS HNSW index built and saved for {chat_id}")
+    except Exception as e:
+        logger.error(f"Error building FAISS index: {str(e)}")
+        raise
+
+async def retrieve_relevant_chunks(prompt: str, 
+                                 chat_id: str, 
+                                 user_id: str,
+                                 top_k: int = 5) -> List[str]:
+    try:
+        query_embedding = await generate_embeddings([prompt])
+        query_embedding = query_embedding.astype('float32')
+
+        embeddings_collection = db["embeddings"]
+        active_embeddings = await embeddings_collection.find({
+            "chat_id": chat_id,
+            "user_id": user_id,
+            "deactivated": False
+        }).to_list(length=None)
+
+        if not active_embeddings:
+            logger.info(f"No active embeddings found for chat_id: {chat_id}, user_id: {user_id}")
+            return []
+
+        embedding_ids = [doc["_id"] for doc in active_embeddings]
+        embedding_vectors = np.array([doc["embedding"] for doc in active_embeddings], dtype='float32')
+
+        index = faiss.IndexFlatL2(DIMENSION)
+        index.add(embedding_vectors)
+        distances, indices = index.search(query_embedding, min(top_k, len(embedding_vectors)))
+
+        top_embedding_ids = [embedding_ids[i] for i in indices[0] if i < len(embedding_ids)]
+        relevant_docs = await embeddings_collection.find({
+            "_id": {"$in": top_embedding_ids}
+        }).to_list(length=None)
+
+        sorted_docs = sorted(
+            relevant_docs,
+            key=lambda x: distances[0][top_embedding_ids.index(x["_id"])] if x["_id"] in top_embedding_ids else float('inf')
+        )
+
+        logger.info(f"Retrieved {len(sorted_docs)} relevant chunks for query")
+        return [doc["text"] for doc in sorted_docs]
+    except Exception as e:
+        logger.error(f"Error retrieving chunks: {str(e)}")
+        raise
+
+async def process_file(file_name: str, file_content: bytes) -> str:
     processor = DocumentProcessor()
-
-    # Create a temporary file to store the uploaded content
     with tempfile.NamedTemporaryFile(delete=False, suffix=f".{file_name.split('.')[-1]}") as temp_file:
         temp_file.write(file_content)
         temp_file_path = temp_file.name
-
     try:
-        # Determine the file type and process accordingly
         if file_name.lower().endswith((".png", ".jpg", ".jpeg")):
-            # Process image files
             extracted_text = await processor.process_image(file_name, file_content)
         elif file_name.endswith(".pdf"):
-            # Process PDF files
             extracted_text = await processor.process_pdf(file_name, file_content)
         elif file_name.endswith(".txt"):
-            # Process TXT files
             extracted_text = processor.process_txt(file_content)
         else:
             raise ValueError("Unsupported file format. Only PDF, TXT, PNG, JPG, and JPEG files are allowed.")
-
-        # Save the extracted text to a temporary .md file
         temp_file_path = processor.save_to_temp_file(extracted_text, suffix=".md")
-
-        # Load the extracted text as a document
-        loader = TextLoader(temp_file_path)
-        documents = loader.load()
-
-        # Check if Document is arabic so do Pre-Processing with Camel_tools
-        combined_text = "\n".join([doc.page_content for doc in documents])
-        detected_language = detect(combined_text)
-
-        print("language detected: ", detected_language, documents)
-        # if detected_language == "ar":
-
-        # Split the document into chunks
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=settings.CHUNK_SIZE,
-            chunk_overlap=settings.CHUNK_OVERLAP,
-            separators=["\n\n", "\n", ".", "?", "!", " ", ""]
-        )
-        splits = text_splitter.split_documents(documents)
-
-        # Add metadata (e.g., file name) to each chunk
-        for split in splits:
-            split.metadata["file_name"] = file_name
-            split.metadata["server_path"] = server_file_path  # Add the server path to metadata
-
-        # Embed and store chunks in the vector database
-        collection_name = f"chat_{chat_id}"  # Collection tied to the chat
-        embed_and_store_chunks(splits, collection_name)
-
-        # Save the knowledge base to the database
-        kb_data = KnowledgeBase(
-            user_id=user_id,
-            chat_id=chat_id,  # Associate the knowledge base with the chat
-            name=file_name,
-            content="\n".join([split.page_content for split in splits]),
-            file_name=file_name,
-            file_path=server_file_path,  # Store the server file path
-            created_at=datetime.now(),
-            shared_with_chats=[chat_id],  # Automatically share with the associated chat
-            deactivated=False  # Default to False
-        ).dict()
-        result = await db.knowledge_bases.insert_one(kb_data)
-        return {"kb_id": str(result.inserted_id)}
-
+        return extracted_text
     finally:
-        # Clean up temporary files
         if os.path.exists(temp_file_path):
             os.unlink(temp_file_path)
-                      
+
+async def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> str:
+    upload_dir = os.path.join(settings.BASE_DIR, "uploads", "knowledge-base")
+    os.makedirs(upload_dir, exist_ok=True)
+    file_path = os.path.join(upload_dir, file_name)
+    async with aiofiles.open(file_path, "wb") as f:
+        await f.write(file_content)
+    return file_path
+
 async def toggle_knowledge_base(user_id: str, kb_id: str, deactivate: bool = True):
-    """
-    Deactivate or activate a knowledge base.
-    """
     kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id), "user_id": user_id})
     if not kb:
         raise ValueError("Knowledge base not found or you do not have permission to access it.")
-
-    # Update the 'deactivated' field
+    
     await db.knowledge_bases.update_one(
         {"_id": ObjectId(kb_id)},
         {"$set": {"deactivated": deactivate}}
     )
     chat_id = kb["chat_id"]
-    collection_name = f"chat_{chat_id}"  
-    update_collection_deactivation(collection_name, deactivate)
+    doc_name = kb["name"]
+    await update_collection_deactivation(chat_id, user_id, deactivate, doc_name)
 
-    
 async def get_user_knowledge_bases(user_id: str) -> list:
-    """
-    Retrieve all knowledge bases for a specific user.
-    """
     kbs = await db.knowledge_bases.find({"user_id": user_id}).to_list(None)
     return [
         {
@@ -135,247 +305,46 @@ async def get_user_knowledge_bases(user_id: str) -> list:
         for kb in kbs
     ]
 
-
 async def share_knowledge_base_with_chat(user_id: str, kb_id: str, chat_id: str):
-    """
-    Share a knowledge base with a specific chat.
-    """
     kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id), "user_id": user_id})
     if not kb:
         raise ValueError("Knowledge base not found or you do not have permission to access it.")
-
-    # Add the chat ID to the shared_with_chats list
+    
     await db.knowledge_bases.update_one(
         {"_id": ObjectId(kb_id)},
         {"$addToSet": {"shared_with_chats": chat_id}}
     )
 
-
 async def remove_knowledge_base_from_chat(user_id: str, kb_id: str, chat_id: str):
-    """
-    Remove a knowledge base from a specific chat.
-    """
     kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id)})
     if not kb:
         raise ValueError("Knowledge base not found or you do not have permission to access it.")
-
-    # Remove the chat ID from the shared_with_chats list
+    
     await db.knowledge_bases.delete_one({"_id": ObjectId(kb_id)})
 
-
-def process_and_split_document(file_content: bytes, file_name: str) -> List[Document]:
-    """
-    Process the uploaded document, split it into chunks, and return as a list of Documents.
-    """
-    # Save the file temporarily
-    with tempfile.NamedTemporaryFile("wb", suffix=".pdf", delete=False) as temp_file:
-        temp_file.write(file_content)
-        temp_file_path = temp_file.name
-
+async def update_collection_deactivation(chat_id: str, user_id: str, deactivated: bool, doc_name: str):
     try:
-        # Load the document
-        loader = PyMuPDFLoader(temp_file_path)
-        documents = loader.load()
-
-        # Split the document into smaller chunks
-        text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=settings.CHUNK_SIZE,
-            chunk_overlap=settings.CHUNK_OVERLAP,
-            separators=["\n\n", "\n", ".", "?", "!", " ", ""]
+        now = datetime.utcnow()
+        result = await db["embeddings"].update_many(
+            {
+                "chat_id": chat_id,
+                "user_id": user_id,
+                "metadata.file_name": doc_name
+            },
+            {
+                "$set": {
+                    "deactivated": deactivated,
+                    "updatedAt": now
+                }
+            }
         )
-        splits = text_splitter.split_documents(documents)
-
-        # Add metadata (e.g., file name) to each chunk
-        for split in splits:
-            split.metadata["file_name"] = file_name
-
-        return splits
-    finally:
-        os.unlink(temp_file_path)
-
-def embed_and_store_chunks(splits: List[Document], collection_name: str):
-    """
-    Embed the document chunks and store them in a vector database.
-    Include a 'deactivated' field in the metadata for future filtering.
-    """
-    # Initialize embeddings and vector store
-    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
-    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
-    collection = chroma_client.get_or_create_collection(
-        name=collection_name,
-        embedding_function=ollama_ef,
-        metadata={"hnsw:space": "cosine"}
-    )
-
-    # Prepare data for upsert
-    documents = [split.page_content for split in splits]
-    
-    # Add 'deactivated: False' to each chunk's metadata
-    metadatas = [
-        {**split.metadata, "deactivated": False}  # Default to False
-        for split in splits
-    ]
-    
-    # Generate unique IDs for each chunk
-    ids = [f"{split.metadata['file_name']}_{i}" for i, split in enumerate(splits)]
-
-    # Upsert chunks into the collection
-    collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
-
-async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_id: str) -> List[str]:
-    """
-    Retrieve relevant chunks from the vector database based on the user's prompt.
-    Exclude deactivated documents.
-    """
-    # Get the vector collection
-    collection = get_vector_collection(collection_name)
-
-    # Fetch user-specific settings
-    user_settings = await get_user_chat_settings(user_id)
-
-    # Query the collection for relevant chunks
-    results = collection.query(
-        query_texts=[prompt],
-        n_results=user_settings.get("TOP_N", 5),
-        where={"deactivated": False}  # Exclude deactivated documents
-    )
-    relevant_chunks = results.get("documents", [[]])[0]  # Extract the list of documents
-    return relevant_chunks
-
-
-def get_vector_collection(collection_name: str):
-    """
-    Get or create a ChromaDB collection for storing embeddings.
-    """
-    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
-    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
-    return chroma_client.get_or_create_collection(
-        name=collection_name,
-        embedding_function=ollama_ef,
-        metadata={"hnsw:space": "cosine"}
-    )
-
-def update_collection_deactivation(collection_name: str, deactivated: bool):
-    """
-    Deactivate all chunks in a specific ChromaDB collection by setting the 'deactivated' field to True or False.
-    """
-    # Initialize the ChromaDB client
-    chroma_client = PersistentClient(path=settings.CHROMA_PATH)
-
-    # Get the collection
-    collection = chroma_client.get_collection(name=collection_name)
-
-    if not collection:
-        raise ValueError(f"Collection '{collection_name}' not found.")
-
-    try:
-        # Fetch all chunks (documents, embeddings, and metadata) from the collection
-        all_data = collection.get(include=["documents", "embeddings", "metadatas"])
-
-        # Extract the data
-        ids = all_data["ids"]  # IDs are always returned by default
-        documents = all_data["documents"]
-        embeddings = all_data["embeddings"]
-        metadatas = all_data["metadatas"]
-
-        # Update the 'deactivated' field in the metadata for each chunk
-        updated_metadatas = [
-            {**meta, "deactivated": deactivated}  # Set 'deactivated' to True or False
-            for meta in metadatas
-        ]
-
-        # Clear the existing collection data
-        collection.delete(ids=ids)
-
-        # Re-upsert the updated chunks back into the collection
-        collection.upsert(
-            ids=ids,
-            documents=documents,
-            embeddings=embeddings,
-            metadatas=updated_metadatas
-        )
-
-        print(f"All chunks in collection '{collection_name}' have been {'deactivated' if deactivated else 'activated'}.")
-
+        logger.info(f"Updated {result.modified_count} embeddings in 'embeddings' collection for chat_id '{chat_id}', user_id '{user_id}', and doc '{doc_name}' to {'deactivated' if deactivated else 'activated'}.")
     except Exception as e:
-        print(f"Error deactivating chunks in collection '{collection_name}': {str(e)}")
+        logger.error(f"Error updating 'deactivated' status in 'embeddings' collection: {str(e)}")
         raise
-        
-async def generate_response_with_rag(chat_id: str, prompt: str, user_id: str) -> str:
-    """
-    Generate a response using RAG (Retrieval-Augmented Generation).
-    """
-    collection_name = f"chat_{chat_id}"  # Collection tied to the chat
-
-    # Step 1: Retrieve relevant chunks from the vector database
-    relevant_chunks = await (prompt, collection_name, user_id)
-
-    if not relevant_chunks:
-        return "I cannot find this in my knowledge base."
-
-    # Step 2: Augment the prompt with the retrieved context
-    context = "\n".join(relevant_chunks)
-    augmented_prompt = f"Context: {context}\n\nQuestion: {prompt}"
-
-    # Step 3: Send the augmented prompt to the LLM for generation
-    try:
-        response = await call_llm(context=context, prompt=prompt)
-        return response
-    except Exception as e:
-        raise ValueError(f"Failed to generate response: {str(e)}")
-
-
-def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> str:
-    """
-    Save the uploaded file to the server's filesystem under uploads/knowledge-base folder.
-    
-    Args:
-        file_content: The binary content of the file
-        file_name: The name of the file
-        user_id: The ID of the user uploading the file
-        
-    Returns:
-        str: The path where the file was saved
-    """
-    
-
-    # Create the directory structure if it doesn't exist
-    upload_dir = os.path.join(settings.BASE_DIR,"uploads", "knowledge-base")
-   
-    os.makedirs(upload_dir, exist_ok=True)
-    
-    # Generate a unique filename to avoid overwriting existing files
-    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    unique_filename = f"{timestamp}_{file_name}"
-    file_path = os.path.join(upload_dir, unique_filename)
-    
-    # Save the file
-    with open(file_path, "wb") as f:
-        f.write(file_content)
-    
-    return file_path
-
 
 async def preview_document(user_id: str, kb_id: str) -> str:
-    """
-    Get the file path for document preview.
-    
-    Args:
-        user_id: The ID of the user requesting the preview
-        kb_id: The ID of the knowledge base document
-        
-    Returns:
-        str: The file path of the document
-        
-    Raises:
-        ValueError: If the document is not found or user doesn't have access
-    """
-    # Find the document in the database
-    kb = await db.knowledge_bases.find_one({
-        "_id": ObjectId(kb_id),
-        "user_id": user_id
-    })
-    
+    kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id), "user_id": user_id})
     if not kb:
         raise ValueError("Document not found or you don't have permission to access it")
     

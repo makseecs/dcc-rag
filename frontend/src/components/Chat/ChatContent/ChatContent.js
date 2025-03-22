@@ -179,6 +179,7 @@ const ChatContent = ({ chat, fetchChats }) => {
           timestamp: new Date().toISOString(),
         },
       ]);
+      console.log("response of chat:", response);
       setMessageInput("");
     } catch (error) {
       console.error(
@@ -250,6 +251,8 @@ const ChatContent = ({ chat, fetchChats }) => {
 
   const getLogo = () => {
     switch (llmModel) {
+      case "ahmgam/acegpt-v2:8b":
+        return "acelogo.png";
       case "deepseek-r1:14b":
         return "deepseek.png";
       case "qwen2.5:7b":

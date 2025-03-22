@@ -1,29 +1,28 @@
 import os
-import csv
+import math
 import tempfile
 import uuid
 import re
 import requests
 import logging
-import tiktoken
 import json
-from io import StringIO
-from typing import List, Optional, Tuple, Union
-from datetime import datetime
-from passlib.context import CryptContext 
-import chromadb
 import ollama
+import tiktoken
+
+from typing import List, Optional, Tuple, Union, Dict
+from datetime import datetime
+
 from langchain_community.document_loaders import PyMuPDFLoader
 from langchain_core.documents import Document
-from langchain_ollama import OllamaEmbeddings
 from langdetect import detect, LangDetectException
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import CrossEncoder
-from chromadb.utils.embedding_functions import OllamaEmbeddingFunction
+from bson import ObjectId
+
+from app.core.services.knowledge_base_service import retrieve_relevant_chunks
 from app.core.config import settings, db
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
-from bson import ObjectId
 
 sessions: dict[str, ChatMessage] = {}
 ollama.base_url = settings.OLLAMA_URL
@@ -48,35 +47,7 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)  # Suppress HTTP client l
 logging.getLogger("aiohttp").setLevel(logging.WARNING)  # Suppress aiohttp logs
 logging.getLogger("asyncio").setLevel(logging.WARNING)  # Suppress asyncio logs
 
-system_prompt = """
-Instructions:  
-
-You are an AI assistant tasked with providing detailed, accurate, and well-formatted responses based solely on the information provided in the given context. Follow these rules strictly: 
-
-    Analyze the Context:    
-        Carefully review the provided context to identify key information directly related to the user's question.
-        Use only the information explicitly present in the context. Do not include any external knowledge or assumptions.
-         
-
-    Formatting Rules:    
-        Format your response using Markdown syntax as follows:
-            Use # for headings or emphasis.
-            Use ## for subheadings or additional emphasis
-            Use ** for bold text.
-            Use * for italic text.
-            Use - for lists or key points.
-            Use Single newlines (\n) to separate sections.
-            Use proper grammar, punctuation, and spacing.       
-
-    Response Guidelines:    
-        If the context contains relevant information, provide a clear, concise, and well-structured response.
-        If the context does not contain sufficient information to answer the question, respond with:
-        "I cannot find this in my knowledge base." 
-         
-
-    Summary Requirement:    
-        Provide a summary at the end of your response that is directly related to the question. Ensure the summary is brief, clear, and captures the essence of the answer.
-        """
+system_prompt = settings.SYSTEM_PROMPT
 
 # def get_redis_store() -> Optional[RedisVectorStore]:
 #     try:
@@ -126,44 +97,6 @@ async def process_document(file_content: bytes, user_id: str) -> List[Document]:
         return text_splitter.split_documents(docs)
     finally:
         os.unlink(temp_file_path)
-
-def get_vector_collection(collection_name: str) -> chromadb.Collection:
-    ollama_ef = OllamaEmbeddingFunction(url= settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
-    chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
-    return chroma_client.get_or_create_collection(name=collection_name, embedding_function=ollama_ef, metadata={"hnsw:space": "cosine"})
-
-def add_to_vector_collection(splits: List[Document], collection_name: str, file_name: str):
-    """
-    Add document chunks and their embeddings to ChromaDB.
-    """
-    # Initialize ChromaDB collection
-    ollama_ef = OllamaEmbeddingFunction(url=settings.LLM_URL_EMBEDDINGS, model_name=settings.EMBEDDING_MODEL)
-    chroma_client = chromadb.PersistentClient(path=settings.CHROMA_PATH)
-    collection = chroma_client.get_or_create_collection(
-        name=collection_name,
-        embedding_function=ollama_ef,
-        metadata={"hnsw:space": "cosine"}
-    )
-
-    # Prepare data for upsert
-    documents = [split.page_content for split in splits]
-    metadatas = [{"source": file_name, **split.metadata} for split in splits]
-    ids = [f"{file_name}_{i}" for i in range(len(splits))]
-
-    # Upsert into ChromaDB
-    collection.upsert(documents=documents, metadatas=metadatas, ids=ids)
-
-async def query_collection(prompt: str, collection_name: str, user_id: str) -> dict:
-    """
-    Query the vector database for relevant chunks of information.
-    """
-    collection = get_vector_collection(collection_name)
-    # Fetch user-specific settings
-    user_settings = await get_user_chat_settings(user_id)
-    response = collection.query(query_texts=[prompt], n_results=user_settings.get("TOP_N_RESULTS", 5))
-    return {
-        "results": response.get("documents", [[]])[0]  # Extract the list of documents
-    }
 
 def count_tokens(text):
     """
@@ -280,25 +213,20 @@ def rewriter(text:str) -> str:
 async def call_llm(
     prompt: str,
     chat_id: str,
-    chat_history: List[Union["ChatMessage", dict]] = None,  # Allow both ChatMessage and dict
+    chat_history: List[Union["ChatMessage", dict]] = None,
     session_id: str = None,
-    doc_id: str = None
+    doc_id: str = None,
 ) -> dict:
     """
     Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
+    Splits messages into chunks if total tokens exceed 100K, processes them in a loop, and combines results.
     Detects the language of the response and returns it along with the formatted response.
-    Logs each step for debugging purposes.
     """
     logger.debug("Starting call_llm method.")
 
     try:
-        # Step 1: Check semantic cache for a similar query
+        # Step 1: Check semantic cache for a similar query (commented out as in original)
         logger.debug("Step 1: Checking semantic cache for a similar query.")
-        # cached_result = query_semantic_cache(prompt)
-        # if cached_result:
-        #     logger.debug("Debug: Using cached response.")
-        #     cached_response = cached_result[0][0].page_content  # Extract the cached response
-        #     return {"formatted_response": cached_response, "language": detect(cached_response)}
 
         # Step 2: Fetch the chat document to determine associated knowledge bases
         logger.debug("Step 2: Fetching chat document to determine associated knowledge bases.")
@@ -309,50 +237,48 @@ async def call_llm(
 
         logger.debug(f"Chat found: {chat['_id']}")
         
-              
-        # Get the list of knowledge base IDs associated with this chat
         kb_ids = chat.get("shared_knowledge_bases", [])
         logger.debug(f"Knowledge base IDs associated with the chat: {kb_ids}")
-        query = {"chat_id": chat_id}
-        if(doc_id):
+        query = {"chat_id": chat_id, "deactivated": False}
+        if doc_id:
             query = {"_id": ObjectId(doc_id)}
-        knowledge_bases = await db.knowledge_bases.find(
-            query
-        ).to_list(None)
+        knowledge_bases = await db.knowledge_bases.find(query).to_list(None)
         logger.debug(f"Retrieved {len(knowledge_bases)} knowledge bases.")
 
-        # Combine knowledge base content into a single context string (fallback if no RAG results)
         kb_content = "\n".join([kb["content"] for kb in knowledge_bases])
         logger.debug(f"Combined knowledge base content length: {len(kb_content)} characters.")
 
         # Step 3: Retrieve relevant chunks using RAG
         logger.debug("Step 3: Retrieving relevant chunks using RAG.")
-        collection_name = f"chat_{chat_id}"  # Collection tied to the chat
+        collection_name = chat_id
         user_settings = await get_user_chat_settings(user_id=chat["user_id"])
         
-        if(doc_id):
-            print('kb_content is : ',kb_content)
+        doc_names = [doc['name'] for doc in knowledge_bases]
+        print("Retrieved Doc names", doc_names)
+        
+        if len(knowledge_bases) > 1:
+            embedding_model_name = knowledge_bases[0].get("embedding_modal", settings.EMBEDDING_MODEL)
+            print("Embedding Model Used", embedding_model_name)
+        
+        if doc_id:
             context = kb_content
             chat_history = []
-            
         else:
             try:
-                rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_settings)
+                rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_id=chat["user_id"])
                 logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
             except Exception as e:
                 logger.error(f"Error retrieving relevant chunks: {str(e)}")
                 rag_results = []
-            # Use RAG results as context if available; otherwise, fallback to full knowledge base content
             context = "\n".join(rag_results) if rag_results else kb_content
             logger.debug(f"Final context length: {len(context)} characters.")
 
         # Step 4: Prepare chat history messages
         logger.debug("Step 4: Preparing chat history messages.")
-        messages: List[dict[str, str]] = []
+        messages: List[Dict[str, str]] = []
 
         if chat_history:
             for msg in reversed(chat_history):
-                # Normalize the message to a ChatMessage object if it's a dictionary
                 if isinstance(msg, dict):
                     msg = ChatMessage(
                         role=msg.get("role"),
@@ -371,25 +297,83 @@ async def call_llm(
         logger.debug("Adding user's current prompt with the context.")
         messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
 
-        tokens = count_tokens(messages)
-        logger.debug(f"Total tokens after adding user prompt: {tokens}")
+        total_tokens = count_tokens(messages)
+        logger.debug(f"Total tokens after adding user prompt: {total_tokens}")
 
-        # Step 5: Call the LLM
-        logger.debug("Step 5: Calling the LLM (Ollama).")
-        gen1 = Generate(system_prompt, chat["llm_model_name"])
-        full_response = gen1.call_ollama(messages, user_settings.get("MAX_TOKENS", 20000))
+        # Step 5: Handle token limit and call LLM in a loop
+        logger.debug("Step 5: Handling token limit and calling LLM.")
+        MAX_TOKEN_LIMIT = settings.MAX_TOKENS
+        gen1 = Generate(system_prompt, chat["llm_model_name"])  # Assuming system_prompt is defined
+        all_responses = []
 
-        logger.debug(f"LLM response received:")
+        if total_tokens > MAX_TOKEN_LIMIT:
+            logger.debug(f"Total tokens ({total_tokens}) exceed {MAX_TOKEN_LIMIT}. Splitting messages.")
+            num_segments = math.ceil(total_tokens / MAX_TOKEN_LIMIT)
+            logger.debug(f"Required number of segments: {num_segments}")
 
-        # Step 6: Format the response
-        logger.debug("Step 6: Formatting the LLM response.")
-        formatted_response = format_response(full_response)
-        logger.debug(f"Formatted response: {formatted_response}")
+            # Pre-split large messages to ensure chunking works
+            pre_split_messages = []
+            for msg in messages:
+                msg_tokens = count_tokens([msg])
+                if msg_tokens > MAX_TOKEN_LIMIT:
+                    logger.debug(f"Pre-splitting large message with {msg_tokens} tokens.")
+                    content = msg["content"]
+                    approx_chars_per_token = len(content) / msg_tokens
+                    chars_per_chunk = int(MAX_TOKEN_LIMIT * approx_chars_per_token * 0.9)  # 90% to be safe
+                    for i in range(0, len(content), chars_per_chunk):
+                        chunk_content = content[i:i + chars_per_chunk]
+                        pre_split_messages.append({"role": msg["role"], "content": chunk_content})
+                else:
+                    pre_split_messages.append(msg)
+
+            logger.debug(f"Pre-split into {len(pre_split_messages)} messages.")
+
+            # Now chunk based on token count
+            message_chunks = []
+            current_chunk = []
+            current_chunk_tokens = 0
+
+            for msg in pre_split_messages:
+                msg_tokens = count_tokens([msg])
+                if current_chunk_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
+                    message_chunks.append(current_chunk)
+                    current_chunk = [msg]
+                    current_chunk_tokens = msg_tokens
+                else:
+                    current_chunk.append(msg)
+                    current_chunk_tokens += msg_tokens
+
+            if current_chunk:
+                message_chunks.append(current_chunk)
+
+            logger.debug(f"Created {len(message_chunks)} chunks.")
+
+            # Process each chunk
+            for i, chunk in enumerate(message_chunks):
+                chunk_tokens = count_tokens(chunk)
+                logger.debug(f"Processing chunk {i + 1}/{len(message_chunks)} with {chunk_tokens} tokens.")
+                if chunk_tokens > MAX_TOKEN_LIMIT:
+                    logger.warning(f"Chunk {i + 1} still exceeds {MAX_TOKEN_LIMIT} tokens after pre-split.")
+                    # This shouldn't happen with pre-splitting, but log it for debugging
+                response = gen1.call_ollama(chunk, user_settings.get("MAX_TOKENS", 20000))
+                all_responses.append(response)
+                logger.debug(f"Response received for chunk {i + 1}.")
+        else:
+            logger.debug("Tokens under limit. Processing normally.")
+            response = gen1.call_ollama(messages, user_settings.get("MAX_TOKENS", 20000))
+            all_responses.append(response)
+
+        logger.debug(f"Total LLM responses collected: {len(all_responses)}")
+
+        # Step 6: Format the combined responses
+        logger.debug("Step 6: Formatting the combined LLM responses.")
+        combined_response = "\n".join(all_responses)
+        formatted_response = format_response(combined_response)
 
         # Step 7: Detect the language of the response
         logger.debug("Step 7: Detecting the language of the response.")
         try:
-            detected_language = detect(formatted_response)  # Detect language (e.g., 'en', 'ar', 'fr')
+            detected_language = detect(formatted_response)
             logger.debug(f"Detected language: {detected_language}")
         except LangDetectException:
             detected_language = "unknown"
@@ -408,48 +392,15 @@ async def call_llm(
         logger.debug("Step 9: Returning the final result.")
         return {
             "formatted_response": formatted_response,
-            "language": detected_language
+            "language": detected_language,
+            "context": context,
+            "total_tokens": total_tokens
         }
 
     except Exception as e:
         logger.error(f"An error occurred in call_llm: {str(e)}", exc_info=True)
         raise
 
-
-async def retrieve_relevant_chunks(prompt: str, collection_name: str, user_settings: dict) -> List[str]:
-    """
-    Retrieve relevant chunks from the vector database based on the user's prompt.
-    Exclude chunks where 'deactivated' is True in the metadata.
-    """
-    try:
-        print("Retrieving relevant chunks from collection:", collection_name)
-        # Get the vector collection
-        collection = get_vector_collection(collection_name)
-        # Fetch user-specific settings
-        top_n_results = user_settings.get("TOP_N_RESULTS", 5)
-        
-        # Query the collection for relevant chunks
-        results = collection.query(
-            query_texts=[prompt],
-            n_results=top_n_results,
-            include=["documents", "metadatas"]  # Include metadata to filter deactivated chunks
-        )
-        
-        # Extract the list of relevant chunks and their metadata
-        documents = results.get("documents", [[]])[0]
-        metadatas = results.get("metadatas", [[]])[0]
-        
-        # Filter out chunks where 'deactivated' is True
-        filtered_chunks = [
-            doc for doc, meta in zip(documents, metadatas)
-            if not meta.get("deactivated", False)  # Only include chunks with deactivated: False
-        ]
-        
-        return filtered_chunks
-    
-    except Exception as e:
-        print(f"Error retrieving relevant chunks: {str(e)}")
-        return []
 
 def format_response(content: str) -> str:
     # Handle LLM output and format into Markdown (paragraphs, numbered lists, bold text)

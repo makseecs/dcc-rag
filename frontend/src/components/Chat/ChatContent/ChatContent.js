@@ -25,6 +25,7 @@ import "./ChatContent.css";
 import api from "../../../services/api";
 import { OCRProcessingModal } from "../../OcrProcessingModal/OcrProcessingModal";
 import SummarizeModal from "../../SummarizeModal/SummarizeModal";
+import UploadModal from "../../UploadModal/UploadModal";
 
 const { Option } = Select;
 const ChatContent = ({ chat, fetchChats }) => {
@@ -44,6 +45,7 @@ const ChatContent = ({ chat, fetchChats }) => {
     type: "",
     name: "",
   });
+  const [uploadFile, setUploadFile] = useState(null);
 
   const { Title, Text } = Typography;
   const [loadingStates, setLoadingStates] = useState(false);
@@ -192,7 +194,7 @@ const ChatContent = ({ chat, fetchChats }) => {
     }
   };
 
-  const handleFileUpload = async (file) => {
+  const handleFileUpload = async (file, documentType) => {
     const formData = new FormData();
     formData.append("file", file);
 
@@ -445,6 +447,8 @@ const ChatContent = ({ chat, fetchChats }) => {
     }
   };
 
+  const [uploadModalVisible, setUploadModalVisible] = useState(false);
+
   return (
     <>
       <div className="chatHeaderContainer">
@@ -532,28 +536,21 @@ const ChatContent = ({ chat, fetchChats }) => {
               boxShadow: "0 2px 8px rgba(0, 0, 0, 0.1)",
             }}
           >
-            <Upload
-              beforeUpload={(file) => {
-                handleFileUpload(file);
-                return false;
+            <Button
+              type="text"
+              icon={<PaperClipOutlined />}
+              onClick={() => setUploadModalVisible(true)}
+              style={{
+                border: "none",
+                background: "transparent",
+                padding: "4px 8px",
+                display: "flex",
+                alignItems: "center",
+                fontSize: "20px",
               }}
-              showUploadList={false}
             >
-              <Button
-                type="text"
-                icon={<PaperClipOutlined />}
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  padding: "4px 8px",
-                  display: "flex",
-                  alignItems: "center",
-                  fontSize: "20px",
-                }}
-              >
-                +
-              </Button>
-            </Upload>
+              +
+            </Button>
             <Input.TextArea
               value={messageInput}
               onChange={(e) => setMessageInput(e.target.value)}
@@ -615,7 +612,8 @@ const ChatContent = ({ chat, fetchChats }) => {
 
             const files = e.dataTransfer.files;
             if (files && files.length > 0) {
-              handleFileUpload(files[0]);
+              setUploadModalVisible(true);
+              setUploadFile(files[0]);
             }
           }}
         >
@@ -798,6 +796,13 @@ const ChatContent = ({ chat, fetchChats }) => {
         onClose={() => setSummarizeModalVisible(false)}
         documents={documents}
         onSubmit={handleSummarizeSubmit}
+      />
+
+      <UploadModal
+        visible={uploadModalVisible}
+        onClose={() => setUploadModalVisible(false)}
+        onUpload={handleFileUpload}
+        selectedFile={uploadFile}
       />
     </>
   );

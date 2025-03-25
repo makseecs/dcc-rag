@@ -1,5 +1,5 @@
 import os
-import math
+import asyncio
 import tempfile
 import uuid
 import re
@@ -218,67 +218,50 @@ async def call_llm(
     doc_id: str = None,
 ) -> dict:
     """
-    Call the LLM with context derived from the knowledge base (RAG), chat history, and semantic cache.
-    Splits messages into chunks if total tokens exceed 100K, processes them in a loop, and combines results.
-    Detects the language of the response and returns it along with the formatted response.
+    Call the LLM with context from the knowledge base (RAG), chat history, and semantic cache.
+    Optimizes token handling and minimizes redundant operations for faster responses.
     """
     logger.debug("Starting call_llm method.")
 
     try:
-        # Step 1: Check semantic cache for a similar query (commented out as in original)
-        logger.debug("Step 1: Checking semantic cache for a similar query.")
-
-        # Step 2: Fetch the chat document to determine associated knowledge bases
-        logger.debug("Step 2: Fetching chat document to determine associated knowledge bases.")
+        # Step 1: Fetch chat document and knowledge bases in one go
         chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
         if not chat:
             logger.error(f"Chat not found for chat_id: {chat_id}")
             raise ValueError("Chat not found or you do not have permission to access it.")
 
-        logger.debug(f"Chat found: {chat['_id']}")
-        
         kb_ids = chat.get("shared_knowledge_bases", [])
-        logger.debug(f"Knowledge base IDs associated with the chat: {kb_ids}")
         query = {"chat_id": chat_id, "deactivated": False}
         if doc_id:
             query = {"_id": ObjectId(doc_id)}
-        knowledge_bases = await db.knowledge_bases.find(query).to_list(None)
-        logger.debug(f"Retrieved {len(knowledge_bases)} knowledge bases.")
 
-        kb_content = "\n".join([kb["content"] for kb in knowledge_bases])
-        logger.debug(f"Combined knowledge base content length: {len(kb_content)} characters.")
+        # Fetch knowledge bases and user settings concurrently
+        knowledge_bases_task = db.knowledge_bases.find(query).to_list(None)
+        user_settings_task = get_user_chat_settings(user_id=chat["user_id"])
+        knowledge_bases, user_settings = await asyncio.gather(knowledge_bases_task, user_settings_task)
 
-        # Step 3: Retrieve relevant chunks using RAG
-        logger.debug("Step 3: Retrieving relevant chunks using RAG.")
+        kb_content = "\n".join(kb["content"] for kb in knowledge_bases) if knowledge_bases else ""
+        logger.debug(f"Retrieved {len(knowledge_bases)} knowledge bases, content length: {len(kb_content)}.")
+
+        # Step 2: Retrieve context efficiently
         collection_name = chat_id
-        user_settings = await get_user_chat_settings(user_id=chat["user_id"])
-        
-        doc_names = [doc['name'] for doc in knowledge_bases]
-        print("Retrieved Doc names", doc_names)
-        
-        if len(knowledge_bases) > 1:
-            embedding_model_name = knowledge_bases[0].get("embedding_modal", settings.EMBEDDING_MODEL)
-            print("Embedding Model Used", embedding_model_name)
-        
         if doc_id:
             context = kb_content
-            chat_history = []
+            chat_history = []  # No need to process chat history if doc_id is provided
         else:
             try:
                 rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_id=chat["user_id"])
-                logger.debug(f"Retrieved {len(rag_results)} relevant chunks using RAG.")
+                context = "\n".join(rag_results) if rag_results else kb_content
             except Exception as e:
-                logger.error(f"Error retrieving relevant chunks: {str(e)}")
-                rag_results = []
-            context = "\n".join(rag_results) if rag_results else kb_content
-            logger.debug(f"Final context length: {len(context)} characters.")
+                logger.error(f"Error retrieving RAG chunks: {str(e)}")
+                context = kb_content
 
-        # Step 4: Prepare chat history messages
-        logger.debug("Step 4: Preparing chat history messages.")
-        messages: List[Dict[str, str]] = []
+        # Step 3: Prepare messages with minimal overhead
+        messages = []
+        max_tokens = user_settings.get("MAX_TOKENS", 20000)
 
         if chat_history:
-            for msg in reversed(chat_history):
+            for msg in reversed(chat_history[-50:]):  # Limit history to last 50 messages
                 if isinstance(msg, dict):
                     msg = ChatMessage(
                         role=msg.get("role"),
@@ -286,56 +269,35 @@ async def call_llm(
                         timestamp=msg.get("timestamp", datetime.now())
                     )
                 messages.insert(0, {"role": msg.role, "content": msg.content})
-                chat_tokens = count_tokens(messages)
-                logger.debug(f"Current chat tokens: {chat_tokens}")
-                if chat_tokens > user_settings.get("MAX_TOKENS", 20000):
-                    logger.warning("Tokens exceeded MAX_TOKENS. Truncating chat history.")
-                    messages.pop(0)
+                if count_tokens(messages) > max_tokens:
+                    messages.pop(0)  # Truncate early to avoid excess computation
                     break
 
-        # Add the user's current prompt with the context
-        logger.debug("Adding user's current prompt with the context.")
+        # Add prompt with context
         messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
-
         total_tokens = count_tokens(messages)
-        logger.debug(f"Total tokens after adding user prompt: {total_tokens}")
 
-        # Step 5: Handle token limit and call LLM in a loop
-        logger.debug("Step 5: Handling token limit and calling LLM.")
+        # Step 4: Handle token limit and call LLM efficiently
         MAX_TOKEN_LIMIT = settings.MAX_TOKENS
-        gen1 = Generate(system_prompt, chat["llm_model_name"])  # Assuming system_prompt is defined
+        gen1 = Generate(system_prompt, chat["llm_model_name"])
         all_responses = []
 
         if total_tokens > MAX_TOKEN_LIMIT:
             logger.debug(f"Total tokens ({total_tokens}) exceed {MAX_TOKEN_LIMIT}. Splitting messages.")
-            num_segments = math.ceil(total_tokens / MAX_TOKEN_LIMIT)
-            logger.debug(f"Required number of segments: {num_segments}")
-
-            # Pre-split large messages to ensure chunking works
-            pre_split_messages = []
-            for msg in messages:
-                msg_tokens = count_tokens([msg])
-                if msg_tokens > MAX_TOKEN_LIMIT:
-                    logger.debug(f"Pre-splitting large message with {msg_tokens} tokens.")
-                    content = msg["content"]
-                    approx_chars_per_token = len(content) / msg_tokens
-                    chars_per_chunk = int(MAX_TOKEN_LIMIT * approx_chars_per_token * 0.9)  # 90% to be safe
-                    for i in range(0, len(content), chars_per_chunk):
-                        chunk_content = content[i:i + chars_per_chunk]
-                        pre_split_messages.append({"role": msg["role"], "content": chunk_content})
-                else:
-                    pre_split_messages.append(msg)
-
-            logger.debug(f"Pre-split into {len(pre_split_messages)} messages.")
-
-            # Now chunk based on token count
             message_chunks = []
             current_chunk = []
             current_chunk_tokens = 0
 
-            for msg in pre_split_messages:
+            for msg in messages:
                 msg_tokens = count_tokens([msg])
-                if current_chunk_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
+                if msg_tokens > MAX_TOKEN_LIMIT:  # Handle oversized single message
+                    content = msg["content"]
+                    chars_per_chunk = int(MAX_TOKEN_LIMIT * (len(content) / msg_tokens) * 0.9)
+                    for i in range(0, len(content), chars_per_chunk):
+                        chunk_content = content[i:i + chars_per_chunk]
+                        chunk = [{"role": msg["role"], "content": chunk_content}]
+                        all_responses.append(gen1.call_ollama(chunk, max_tokens))
+                elif current_chunk_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
                     message_chunks.append(current_chunk)
                     current_chunk = [msg]
                     current_chunk_tokens = msg_tokens
@@ -346,50 +308,30 @@ async def call_llm(
             if current_chunk:
                 message_chunks.append(current_chunk)
 
-            logger.debug(f"Created {len(message_chunks)} chunks.")
-
-            # Process each chunk
-            for i, chunk in enumerate(message_chunks):
-                chunk_tokens = count_tokens(chunk)
-                logger.debug(f"Processing chunk {i + 1}/{len(message_chunks)} with {chunk_tokens} tokens.")
-                if chunk_tokens > MAX_TOKEN_LIMIT:
-                    logger.warning(f"Chunk {i + 1} still exceeds {MAX_TOKEN_LIMIT} tokens after pre-split.")
-                    # This shouldn't happen with pre-splitting, but log it for debugging
-                response = gen1.call_ollama(chunk, user_settings.get("MAX_TOKENS", 20000))
-                all_responses.append(response)
-                logger.debug(f"Response received for chunk {i + 1}.")
+            # Process chunks concurrently
+            tasks = [gen1.call_ollama(chunk, max_tokens) for chunk in message_chunks]
+            all_responses.extend(await asyncio.gather(*tasks))
         else:
-            logger.debug("Tokens under limit. Processing normally.")
-            response = gen1.call_ollama(messages, user_settings.get("MAX_TOKENS", 20000))
-            all_responses.append(response)
+            all_responses.append(gen1.call_ollama(messages, max_tokens))
 
-        logger.debug(f"Total LLM responses collected: {len(all_responses)}")
-
-        # Step 6: Format the combined responses
-        logger.debug("Step 6: Formatting the combined LLM responses.")
+        # Step 5: Format response and detect language
         combined_response = "\n".join(all_responses)
         formatted_response = format_response(combined_response)
 
-        # Step 7: Detect the language of the response
-        logger.debug("Step 7: Detecting the language of the response.")
         try:
             detected_language = detect(formatted_response)
-            logger.debug(f"Detected language: {detected_language}")
         except LangDetectException:
             detected_language = "unknown"
-            logger.warning("Language detection failed. Marking as 'unknown'.")
 
-        # Step 8: Update session history if session_id is provided
-        logger.debug("Step 8: Updating session history if session_id is provided.")
+        # Step 6: Update session history if applicable
         if session_id and session_id in sessions:
-            logger.debug(f"Updating session history for session_id: {session_id}")
             current_session = sessions[session_id]
-            current_session.messages.append(ChatMessage(role="user", content=prompt, timestamp=datetime.now()))
-            current_session.messages.append(ChatMessage(role="assistant", content=formatted_response, timestamp=datetime.now()))
+            current_session.messages.extend([
+                ChatMessage(role="user", content=prompt, timestamp=datetime.now()),
+                ChatMessage(role="assistant", content=formatted_response, timestamp=datetime.now())
+            ])
             current_session.last_updated = datetime.now()
 
-        # Step 9: Return the final result
-        logger.debug("Step 9: Returning the final result.")
         return {
             "formatted_response": formatted_response,
             "language": detected_language,

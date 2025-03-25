@@ -27,7 +27,7 @@ class DocumentProcessor:
 
         async with aiohttp.ClientSession() as session:
             async with session.post(
-                f"{self.ocr_server_url}/extract",
+                f"{self.ocr_server_url}/convert_and_extract",
                 json=payload,
                 headers={"Content-Type": "application/json"}
             ) as response:

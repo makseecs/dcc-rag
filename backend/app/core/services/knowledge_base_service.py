@@ -51,18 +51,28 @@ async def generate_embeddings(texts: List[str]) -> np.ndarray:
         logger.error(f"Error generating embeddings: {str(e)}")
         raise
 
-async def split_document_into_chunks(documents: List[Dict], max_chunk_size: int = 500, similarity_threshold: float = 0.9) -> List[Dict]:
+async def split_document_into_chunks(documents: List[Dict], 
+                                   max_chunk_size: int = settings.CHUNK_SIZE or 5000, 
+                                   min_chunk_size: int = settings.MIN_CHUNK_SIZE or 2000,  
+                                   similarity_threshold: float = settings.SIMILARITY_THRESHOLD or 0.5) -> List[Dict]:
+    """Split documents into paragraph-sized chunks based on semantic similarity."""
     try:
         chunked_docs = []
         for doc in documents:
             sentences = sent_tokenize(doc["content"])
+            if not sentences:
+                continue
+
             current_chunk = []
             current_length = 0
             previous_embedding = None
             sentence_embeddings = await generate_embeddings(sentences)
+
             for i, (sentence, embedding) in enumerate(zip(sentences, sentence_embeddings)):
                 sentence_length = len(sentence)
-                if current_length + sentence_length > max_chunk_size and current_chunk:
+
+                # If adding the sentence exceeds max_chunk_size and current_chunk meets min_chunk_size
+                if (current_length + sentence_length > max_chunk_size and current_length >= min_chunk_size) and current_chunk:
                     chunked_docs.append({
                         "content": " ".join(current_chunk),
                         "metadata": {
@@ -75,9 +85,12 @@ async def split_document_into_chunks(documents: List[Dict], max_chunk_size: int 
                     current_length = sentence_length
                     previous_embedding = embedding
                     continue
+
+                # If we have a previous embedding, check similarity
                 if previous_embedding is not None:
                     similarity = np.dot(embedding, previous_embedding)
-                    if similarity < similarity_threshold and current_chunk:
+                    # Only split if similarity is low and current chunk is large enough
+                    if similarity < similarity_threshold and current_length >= min_chunk_size and current_chunk:
                         chunked_docs.append({
                             "content": " ".join(current_chunk),
                             "metadata": {
@@ -94,16 +107,27 @@ async def split_document_into_chunks(documents: List[Dict], max_chunk_size: int 
                 else:
                     current_chunk.append(sentence)
                     current_length += sentence_length
+                
                 previous_embedding = embedding
+
+            # Handle the last chunk
             if current_chunk:
-                chunked_docs.append({
-                    "content": " ".join(current_chunk),
-                    "metadata": {
-                        **doc["metadata"],
-                        "chunk_id": len(chunked_docs),
-                        "timestamp": datetime.utcnow()
-                    }
-                })
+                # If the last chunk is too small and there are previous chunks, merge with the last one
+                if current_length < min_chunk_size and chunked_docs:
+                    last_chunk = chunked_docs.pop()
+                    last_chunk["content"] += " " + " ".join(current_chunk)
+                    last_chunk["metadata"]["timestamp"] = datetime.utcnow()
+                    chunked_docs.append(last_chunk)
+                else:
+                    chunked_docs.append({
+                        "content": " ".join(current_chunk),
+                        "metadata": {
+                            **doc["metadata"],
+                            "chunk_id": len(chunked_docs),
+                            "timestamp": datetime.utcnow()
+                        }
+                    })
+
         logger.info(f"Split {len(documents)} documents into {len(chunked_docs)} chunks")
         return chunked_docs
     except Exception as e:
@@ -211,7 +235,7 @@ async def _build_faiss_index(embeddings: np.ndarray, doc_ids: List[str], chat_id
 async def retrieve_relevant_chunks(prompt: str, 
                                  chat_id: str, 
                                  user_id: str,
-                                 top_k: int = 5) -> List[str]:
+                                 top_k: int = settings.TOP_K or 5) -> List[str]:
     try:
         query_embedding = await generate_embeddings([prompt])
         query_embedding = query_embedding.astype('float32')

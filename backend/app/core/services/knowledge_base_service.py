@@ -5,6 +5,8 @@ import json
 import aiofiles
 import faiss
 import nltk
+from camel_tools.tokenizers.word import simple_word_tokenize
+from langdetect import detect
 from nltk.tokenize import sent_tokenize
 
 from datetime import datetime
@@ -52,14 +54,28 @@ async def generate_embeddings(texts: List[str]) -> np.ndarray:
         raise
 
 async def split_document_into_chunks(documents: List[Dict], 
-                                   max_chunk_size: int = settings.CHUNK_SIZE or 5000, 
-                                   min_chunk_size: int = settings.MIN_CHUNK_SIZE or 2000,  
-                                   similarity_threshold: float = settings.SIMILARITY_THRESHOLD or 0.5) -> List[Dict]:
-    """Split documents into paragraph-sized chunks based on semantic similarity."""
+                                      max_chunk_size: int = settings.CHUNK_SIZE or 5000, 
+                                      min_chunk_size: int = settings.MIN_CHUNK_SIZE or 2000,  
+                                      similarity_threshold: float = settings.SIMILARITY_THRESHOLD or 0.5) -> List[Dict]:
+    """
+    Split documents into paragraph-sized chunks based on semantic similarity.
+    Supports both English and Arabic languages.
+    """
     try:
         chunked_docs = []
         for doc in documents:
-            sentences = sent_tokenize(doc["content"])
+            content = doc["content"]
+            language = detect(content)  # Detect the language of the document
+            sentences = []
+
+            if language == "ar":  # Arabic text
+                # Use camel_tools for Arabic sentence tokenization
+                words = simple_word_tokenize(content)
+                sentences = " ".join(words).split(".")  # Basic sentence splitting on periods
+                sentences = [s.strip() for s in sentences if s.strip()]
+            else:  # Default to English or other languages
+                sentences = sent_tokenize(content)
+
             if not sentences:
                 continue
 

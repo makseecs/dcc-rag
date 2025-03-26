@@ -137,7 +137,7 @@ class Generate:
         self.prompt = prompt
         self.model_name = model_name
 
-    def call_ollama(self, user_input: Optional[Union[str, List[str], List[dict[str, str]]]] = None, max_tokens: int = 20000) -> str:
+    def call_ollama(self, user_input: Optional[Union[str, List[str], List[dict[str, str]]]] = None, max_tokens: int = 20000, temperature: float = 0.1) -> str:
         """Sends a request to the Ollama API and returns the response."""
         
         if isinstance(user_input, list):
@@ -160,7 +160,8 @@ class Generate:
             "stream": False,  # Disable streaming to get the full response
             "messages": messages,
             "options": {
-                "num_ctx": max_tokens
+                "num_ctx": max_tokens,
+                "temperature": temperature
                 }
         }
 

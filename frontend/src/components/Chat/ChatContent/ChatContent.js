@@ -3,7 +3,6 @@ import {
   Card,
   Input,
   Button,
-  Upload,
   List,
   Select,
   Popconfirm,
@@ -28,10 +27,11 @@ import SummarizeModal from "../../SummarizeModal/SummarizeModal";
 import UploadModal from "../../UploadModal/UploadModal";
 
 const { Option } = Select;
+
 const ChatContent = ({ chat, fetchChats }) => {
   const [messageInput, setMessageInput] = useState("");
   const [chatHistory, setChatHistory] = useState([]);
-  const [isRTL, setIsRTL] = useState([]);
+  const [isRTL, setIsRTL] = useState(false);
   const [llmModels, setLlmModels] = useState([]);
   const [selectedModel, setSelectedModel] = useState("llama3.1");
   const [loading, setLoading] = useState(false);
@@ -46,21 +46,102 @@ const ChatContent = ({ chat, fetchChats }) => {
     name: "",
   });
   const [uploadFile, setUploadFile] = useState(null);
-
+  const wsRef = useRef(null);
   const { Title, Text } = Typography;
-  const [loadingStates, setLoadingStates] = useState(false);
-  // Fetch chat history and documents
+  const [loadingStates, setLoadingStates] = useState({});
+
+  // WebSocket setup and cleanup
   useEffect(() => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      message.error("Authentication token not found. Please log in.");
+      return;
+    }
+
+    // Ensure WebSocket URL matches your backend
+    wsRef.current = new WebSocket(
+      `ws://localhost:8001/api/websocket/ws/chat?token=${token}`
+    );
+
+    wsRef.current.onopen = () => {
+      console.log("WebSocket connection opened");
+    };
+
+    wsRef.current.onmessage = (event) => {
+      const data = JSON.parse(event.data);
+      console.log("Received WebSocket message:", data);
+
+      if (data.error) {
+        message.error(data.error);
+        setLoading(false);
+        return;
+      }
+
+      if (data.type === "chunk") {
+        setChatHistory((prev) => {
+          const lastMsg = prev[prev.length - 1];
+          if (lastMsg && lastMsg.role === "ai") {
+            return [
+              ...prev.slice(0, -1),
+              { ...lastMsg, content: lastMsg.content + data.content },
+            ];
+          }
+          return [
+            ...prev,
+            {
+              role: "ai",
+              content: data.content,
+              timestamp: new Date().toISOString(),
+            },
+          ];
+        });
+      } else if (data.type === "final") {
+        setChatHistory((prev) => {
+          const lastMsg = prev[prev.length - 1];
+          if (lastMsg && lastMsg.role === "ai") {
+            return [
+              ...prev.slice(0, -1),
+              {
+                ...lastMsg,
+                role: "assistant",
+                content: data.response,
+                timestamp: new Date().toISOString(),
+              },
+            ];
+          }
+          return prev;
+        });
+        setLoading(false);
+        if (chatHistory.length <= 1) fetchChats();
+      }
+    };
+
+    wsRef.current.onerror = (error) => {
+      console.error("WebSocket error:", error);
+      message.error("WebSocket connection failed.");
+      setLoading(false);
+    };
+
+    wsRef.current.onclose = (event) => {
+      console.log("WebSocket closed:", event.code, event.reason);
+    };
+
+    // Fetch initial data
     fetchChatHistory(chat.chat_id);
     fetchDocumentsForChat(chat.chat_id);
     fetchLlmModels();
+
+    return () => {
+      if (wsRef.current) {
+        wsRef.current.close();
+      }
+    };
   }, [chat?.chat_id]);
 
   useEffect(() => {
     setLlmModel(selectedModel);
   }, [selectedModel]);
 
-  // Scroll to the bottom when chatHistory updates
   useEffect(() => {
     if (chatContainerRef.current) {
       chatContainerRef.current.scrollTop =
@@ -72,30 +153,21 @@ const ChatContent = ({ chat, fetchChats }) => {
     try {
       const token = localStorage.getItem("token");
       const response = await chatApi.fetchChatHistory(token, chatId);
-
-      // Update chat history and selected model
       setChatHistory(response.data.messages || []);
-      setSelectedModel(response.data.llm_model_name || "llama3.1"); // Default to "llama3.1" if no model is provided
-      setIsRTL(response.data.language === "ar" ? true : false);
-
-      // Debugging: Log the fetched model name
+      setSelectedModel(response.data.llm_model_name || "llama3.1");
+      setIsRTL(response.data.language === "ar");
     } catch (error) {
-      console.error(
-        "Failed to fetch chat history:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to fetch chat history:", error);
     }
   };
-  const fetchLlmModels = async (chatId) => {
+
+  const fetchLlmModels = async () => {
     try {
       const token = localStorage.getItem("token");
       const response = await api.fetchLlmModels(token);
       setLlmModels(response.data?.models || []);
     } catch (error) {
-      console.error(
-        "Failed to fetch chat history:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to fetch LLM models:", error);
     }
   };
 
@@ -105,99 +177,72 @@ const ChatContent = ({ chat, fetchChats }) => {
       const response = await documentApi.fetchDocumentsForChat(token, chatId);
       setDocuments(response.data);
     } catch (error) {
-      console.error(
-        "Failed to fetch documents for chat:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to fetch documents:", error);
       message.error("Failed to fetch documents.");
     }
   };
 
   const extractTitle = (message, maxLength = 30) => {
-    if (!message) return "No Title"; // Handle empty messages
-
-    const words = message.split(" "); // Split the message into words
-    let title = []; // Array to store the words for the title
-    let currentLength = 0; // Track the current character length
-
+    if (!message) return "No Title";
+    const words = message.split(" ");
+    let title = [];
+    let currentLength = 0;
     for (const word of words) {
-      // Check if adding the next word would exceed the max length
-      if (
-        currentLength + word.length + (title.length > 0 ? 1 : 0) >
-        maxLength
-      ) {
-        break; // Stop adding words if the limit is exceeded
-      }
-      title.push(word); // Add the word to the title
-      currentLength += word.length + (title.length > 1 ? 1 : 0); // Update the length (add space if not the first word)
+      if (currentLength + word.length + (title.length > 0 ? 1 : 0) > maxLength)
+        break;
+      title.push(word);
+      currentLength += word.length + (title.length > 1 ? 1 : 0);
     }
-
-    // Join the words into a single string and return
     return title.join(" ");
   };
 
-  const handleMessageSubmit = async (e) => {
+  const handleMessageSubmit = (e) => {
     e.preventDefault();
     if (!messageInput.trim()) {
       message.warning("Message cannot be empty.");
       return;
     }
-    setLoading(true);
 
-    setChatHistory((prevHistory) => [
-      ...prevHistory,
-      {
-        role: "user",
-        content: messageInput,
-        timestamp: new Date().toISOString(),
-      },
-      {
-        role: "ai",
-        content: "",
-        timestamp: new Date().toISOString(),
-      },
+    setLoading(true);
+    const userMessage = {
+      role: "user",
+      content: messageInput,
+      timestamp: new Date().toISOString(),
+    };
+    setChatHistory((prev) => [
+      ...prev,
+      userMessage,
+      { role: "ai", content: "", timestamp: new Date().toISOString() },
     ]);
 
-    try {
-      const token = localStorage.getItem("token");
-      const response = await chatApi.addMessage(token, chat.chat_id, {
-        role: "user",
-        content: messageInput,
-        ...(chatHistory.length <= 0 && { title: extractTitle(messageInput) }),
-      });
+    const messageData = {
+      chat_id: chat.chat_id,
+      role: "user",
+      content: messageInput,
+      user_id: localStorage.getItem("user_id") || "default_user",
+      ...(chatHistory.length <= 0 && { title: extractTitle(messageInput) }),
+    };
 
-      chatHistory.length <= 0 && fetchChats();
-
-      setChatHistory((prevHistory) => [
-        ...chatHistory,
-        {
-          role: "user",
-          content: messageInput,
-          timestamp: new Date().toISOString(),
-        },
-        {
-          role: "assistant",
-          content: response.data.response,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
-      console.log("response of chat:", response);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      console.log("Sending message to backend:", messageData);
+      wsRef.current.send(JSON.stringify(messageData));
       setMessageInput("");
-    } catch (error) {
+    } else {
       console.error(
-        "Failed to send message:",
-        error.response?.data || error.message
+        "WebSocket not open. Current state:",
+        wsRef.current?.readyState
       );
-      message.error("Failed to send message.");
-    } finally {
+      message.error(
+        "Cannot send message: WebSocket connection not established."
+      );
       setLoading(false);
+      setChatHistory((prev) => prev.slice(0, -2)); // Remove pending messages
     }
   };
 
   const handleFileUpload = async (file, documentType) => {
     const formData = new FormData();
     formData.append("file", file);
-
     try {
       setDocLoading(true);
       const token = localStorage.getItem("token");
@@ -207,35 +252,29 @@ const ChatContent = ({ chat, fetchChats }) => {
         chat.chat_id
       );
       if (response.status === 200) {
-        setDocLoading(false);
         message.success("Document uploaded successfully!");
       }
       fetchDocumentsForChat(chat.chat_id);
     } catch (error) {
-      setDocLoading(false);
-      console.error(
-        "Failed to upload document:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to upload document:", error);
       message.error("Failed to upload document.");
+    } finally {
+      setDocLoading(false);
     }
   };
 
-  // Clear chat history
   const handleClearChatHistory = async () => {
     try {
       const token = localStorage.getItem("token");
       await chatApi.clearChatHistory(token, chat.chat_id);
-      setChatHistory([]); // Clear local state
+      setChatHistory([]);
       message.success("Chat history cleared successfully!");
     } catch (error) {
-      console.error(
-        "Failed to clear chat history:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to clear chat history:", error);
       message.error("Failed to clear chat history.");
     }
   };
+
   const handleModelChange = async (value) => {
     setSelectedModel(value);
     try {
@@ -243,11 +282,8 @@ const ChatContent = ({ chat, fetchChats }) => {
       await api.saveLlmModel(token, chat.chat_id, value);
       message.success(`Model changed to ${value} successfully!`);
     } catch (error) {
-      console.error(
-        "Failed to clear chat history:",
-        error.response?.data || error.message
-      );
-      message.error("Failed to clear chat history.");
+      console.error("Failed to change model:", error);
+      message.error("Failed to change model.");
     }
   };
 
@@ -261,11 +297,11 @@ const ChatContent = ({ chat, fetchChats }) => {
         return "qwen.png";
       case "llama3.1":
         return "llama.png";
-
       default:
         return "llama.png";
     }
   };
+
   const handleToggleDeactivate = async (docId, deactivated) => {
     setLoadingStates((prev) => ({ ...prev, [docId]: true }));
     try {
@@ -275,58 +311,49 @@ const ChatContent = ({ chat, fetchChats }) => {
         `Document ${deactivated ? "deactivated" : "activated"} successfully.`
       );
       fetchDocumentsForChat(chat.chat_id);
-      setLoadingStates((prev) => ({ ...prev, [docId]: false }));
     } catch (error) {
-      console.error(
-        "Failed to toggle document status:",
-        error.response?.data || error.message
-      );
+      console.error("Failed to toggle document status:", error);
       message.error("Failed to update document status.");
+    } finally {
       setLoadingStates((prev) => ({ ...prev, [docId]: false }));
     }
   };
 
-  // Add this new function near other handler functions
   const handlePreviewDocument = async (doc) => {
     try {
       const token = localStorage.getItem("token");
       const response = await documentApi.previewDocument(token, doc.kb_id);
       const fileExt = doc.file_name.split(".").pop().toLowerCase();
+      let preview = {};
 
       if (["png", "jpg", "jpeg"].includes(fileExt)) {
         const blob = new Blob([response.data], { type: `image/${fileExt}` });
-        const imageUrl = URL.createObjectURL(blob);
-        setPreviewData({
-          url: imageUrl,
+        preview = {
+          url: URL.createObjectURL(blob),
           type: fileExt,
           name: doc.name,
-        });
+        };
       } else if (fileExt === "pdf") {
         const blob = new Blob([response.data], { type: "application/pdf" });
-        const pdfUrl = URL.createObjectURL(blob);
-        setPreviewData({
-          url: pdfUrl,
+        preview = {
+          url: URL.createObjectURL(blob),
           type: fileExt,
           name: doc.name,
-        });
+        };
       } else if (["doc", "docx"].includes(fileExt)) {
-        // Convert ArrayBuffer to text
         const decoder = new TextDecoder("utf-8");
         const htmlContent = decoder.decode(response.data);
-        setPreviewData({
+        preview = {
           url: htmlContent,
           type: fileExt,
           name: doc.name,
           isHtml: true,
-        });
+        };
       } else {
-        setPreviewData({
-          url: response.data,
-          type: fileExt,
-          name: doc.name,
-        });
+        preview = { url: response.data, type: fileExt, name: doc.name };
       }
 
+      setPreviewData(preview);
       setPreviewVisible(true);
     } catch (error) {
       console.error("Failed to preview document:", error);
@@ -334,7 +361,6 @@ const ChatContent = ({ chat, fetchChats }) => {
     }
   };
 
-  // Update handleModalClose to only clean up blob URLs for images and PDFs
   const handleModalClose = () => {
     if (["png", "jpg", "jpeg", "pdf"].includes(previewData.type)) {
       URL.revokeObjectURL(previewData.url);
@@ -343,8 +369,7 @@ const ChatContent = ({ chat, fetchChats }) => {
   };
 
   const renderPreviewContent = () => {
-    const { url, type, name, isHtml } = previewData;
-
+    const { url, type, name } = previewData;
     switch (type) {
       case "pdf":
         return (
@@ -352,7 +377,6 @@ const ChatContent = ({ chat, fetchChats }) => {
             src={url}
             style={{ width: "100%", height: "80vh" }}
             title={name}
-            type="application/pdf"
           />
         );
       case "png":
@@ -393,57 +417,42 @@ const ChatContent = ({ chat, fetchChats }) => {
 
   const [summarizeModalVisible, setSummarizeModalVisible] = useState(false);
 
-  const handleSummarizeSubmit = async ({ documentId, summaryType }) => {
+  const handleSummarizeSubmit = (e) => {
+    const { documentId, summaryType } = e;
     setLoading(true);
     setSummarizeModalVisible(false);
 
-    setChatHistory((prevHistory) => [
-      ...prevHistory,
+    setChatHistory((prev) => [
+      ...prev,
       {
         role: "user",
         content: `Give a ${summaryType} of the document`,
         timestamp: new Date().toISOString(),
       },
-      {
-        role: "ai",
-        content: "",
-        timestamp: new Date().toISOString(),
-      },
+      { role: "ai", content: "", timestamp: new Date().toISOString() },
     ]);
 
-    try {
-      const token = localStorage.getItem("token");
-      const response = await chatApi.addMessage(token, chat.chat_id, {
-        role: "user",
-        content: `Give a ${summaryType} of the document`,
-        doc_id: documentId,
-      });
+    const messageData = {
+      chat_id: chat.chat_id,
+      role: "user",
+      content: `Give a ${summaryType} of the document`,
+      user_id: localStorage.getItem("user_id") || "default_user",
+      doc_id: documentId,
+    };
 
-      chatHistory.length <= 0 && fetchChats();
-
-      setChatHistory([
-        ...chatHistory,
-        {
-          role: "user",
-          content: `Give a ${summaryType} of the document`,
-          timestamp: new Date().toISOString(),
-        },
-        {
-          role: "assistant",
-          content: response.data.response,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
-      setMessageInput("");
-    } catch (error) {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      console.log("Sending summarize request:", messageData);
+      wsRef.current.send(JSON.stringify(messageData));
+    } else {
       console.error(
-        "Failed to send message:",
-        error.response?.data || error.message
+        "WebSocket not open for summarize request:",
+        wsRef.current?.readyState
       );
-      message.error("Failed to send message.");
-    } finally {
+      message.error(
+        "Cannot send summarize request: WebSocket connection not established."
+      );
       setLoading(false);
-      setSummarizeModalVisible(false);
+      setChatHistory((prev) => prev.slice(0, -2));
     }
   };
 
@@ -462,7 +471,6 @@ const ChatContent = ({ chat, fetchChats }) => {
         >
           Chat: {chat.title || "Untitled Chat"}
         </div>
-        {/* Clear Chat History Button */}
         <Button
           className="clearChatHistoryButton"
           type="default"
@@ -475,7 +483,6 @@ const ChatContent = ({ chat, fetchChats }) => {
       <div className="chatContentContainer">
         <div className="chatContainer">
           <Card ref={chatContainerRef} className="chatWindow">
-            {/* Conditional Rendering for Empty Chat History */}
             {chatHistory.length === 0 ? (
               <div
                 style={{
@@ -502,28 +509,24 @@ const ChatContent = ({ chat, fetchChats }) => {
                       backgroundColor: getMessageBackground(msg.role),
                       padding: "5px 15px",
                       borderRadius: "16px",
+                      minWidth: "200px",
                       maxWidth: "80%",
                       boxShadow: "0 2px 4px rgba(0, 0, 0, 0.1)",
                       wordBreak: "break-word",
                     }}
                   >
-                    {/* <strong>
-                      {msg.role === "user" ? "You:" : "Assistant:"}
-                    </strong>{" "} */}
                     <Spin
-                      spinning={msg.role === "ai"}
+                      spinning={msg.role === "ai" && loading}
                       tip="Thinking..."
-                      size="large"
-                      style={{ marginTop: 16 }}
-                    ></Spin>
-                    <MarkdownViewer content={msg.content} isRTL={isRTL} />
+                    >
+                      <MarkdownViewer content={msg.content} isRTL={isRTL} />
+                    </Spin>
                   </div>
                 </div>
               ))
             )}
           </Card>
 
-          {/* Message Input */}
           <form
             onSubmit={handleMessageSubmit}
             style={{
@@ -564,9 +567,7 @@ const ChatContent = ({ chat, fetchChats }) => {
                 resize: "none",
               }}
               onPressEnter={(e) => {
-                if (e.shiftKey) {
-                  return; // Allow Shift+Enter for new line
-                }
+                if (e.shiftKey) return;
                 e.preventDefault();
                 handleMessageSubmit(e);
               }}
@@ -591,27 +592,21 @@ const ChatContent = ({ chat, fetchChats }) => {
           </form>
         </div>
 
-        {/* Uploaded Documents Section */}
-
         <div
           className="documentContainer"
           onDragOver={(e) => {
             e.preventDefault();
-            e.stopPropagation();
             e.currentTarget.classList.add("drag-over");
           }}
           onDragLeave={(e) => {
             e.preventDefault();
-            e.stopPropagation();
             e.currentTarget.classList.remove("drag-over");
           }}
           onDrop={(e) => {
             e.preventDefault();
-            e.stopPropagation();
             e.currentTarget.classList.remove("drag-over");
-
             const files = e.dataTransfer.files;
-            if (files && files.length > 0) {
+            if (files.length > 0) {
               setUploadModalVisible(true);
               setUploadFile(files[0]);
             }
@@ -665,17 +660,12 @@ const ChatContent = ({ chat, fetchChats }) => {
                     {doc.name}
                   </div>
                 </div>
-
                 <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "10px",
-                  }}
+                  style={{ display: "flex", alignItems: "center", gap: "10px" }}
                 >
                   {!loadingStates[doc.kb_id] ? (
                     <Switch
-                      checked={!doc.deactivated} // Active means not deactivated
+                      checked={!doc.deactivated}
                       onChange={(checked) =>
                         handleToggleDeactivate(doc.kb_id, !checked)
                       }
@@ -689,7 +679,6 @@ const ChatContent = ({ chat, fetchChats }) => {
                       style={{ width: 44 }}
                     />
                   )}
-
                   <Popconfirm
                     title="Are you sure to remove this document?"
                     onConfirm={async () => {
@@ -723,7 +712,6 @@ const ChatContent = ({ chat, fetchChats }) => {
               </List.Item>
             )}
           />
-
           <div>
             <Text
               style={{
@@ -746,7 +734,7 @@ const ChatContent = ({ chat, fetchChats }) => {
                 gap: "8px",
                 border: "1px solid #aed1ff",
                 borderRadius: "0 0 10px 10px",
-                backgroundColor: " #ebf2f9",
+                backgroundColor: "#ebf2f9",
               }}
             >
               <Title level={5} style={{ marginTop: 0 }}>
@@ -755,7 +743,7 @@ const ChatContent = ({ chat, fetchChats }) => {
               <div>
                 <Select
                   className="select-box"
-                  defaultValue={llmModel}
+                  value={llmModel}
                   onChange={handleModelChange}
                   style={{ position: "relative", top: 0 }}
                 >
@@ -767,11 +755,8 @@ const ChatContent = ({ chat, fetchChats }) => {
                 </Select>
                 <img
                   src={`/images/${getLogo()}`}
-                  alt="Qwen Logo"
-                  style={{
-                    width: "auto",
-                    height: "24px",
-                  }}
+                  alt="Model Logo"
+                  style={{ width: "auto", height: "24px" }}
                 />
               </div>
             </div>
@@ -780,7 +765,6 @@ const ChatContent = ({ chat, fetchChats }) => {
       </div>
 
       <OCRProcessingModal visible={docLoading} />
-
       <Modal
         title={previewData.name}
         open={previewVisible}
@@ -790,14 +774,12 @@ const ChatContent = ({ chat, fetchChats }) => {
       >
         {renderPreviewContent()}
       </Modal>
-
       <SummarizeModal
         visible={summarizeModalVisible}
         onClose={() => setSummarizeModalVisible(false)}
         documents={documents}
         onSubmit={handleSummarizeSubmit}
       />
-
       <UploadModal
         visible={uploadModalVisible}
         onClose={() => setUploadModalVisible(false)}

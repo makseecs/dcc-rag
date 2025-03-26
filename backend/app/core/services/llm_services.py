@@ -1,5 +1,6 @@
 import os
 import asyncio
+import aiohttp
 import tempfile
 import uuid
 import re
@@ -9,7 +10,7 @@ import json
 import ollama
 import tiktoken
 
-from typing import List, Optional, Tuple, Union, Dict
+from typing import AsyncGenerator, List, Optional, Tuple, Union, Dict
 from datetime import datetime
 
 from langchain_community.document_loaders import PyMuPDFLoader
@@ -210,45 +211,38 @@ def rewriter(text:str) -> str:
     return rewritten_response
 
 
-
 async def call_llm(
     prompt: str,
     chat_id: str,
     chat_history: List[Union["ChatMessage", dict]] = None,
     session_id: str = None,
     doc_id: str = None,
-) -> dict:
-    """
-    Call the LLM with context from the knowledge base (RAG), chat history, and semantic cache.
-    Optimizes token handling and minimizes redundant operations for faster responses.
-    """
-    logger.debug("Starting call_llm method.")
+    temperature: float = 0.3,
+    timeout: int = 30
+) -> AsyncGenerator[dict, None]:
+    logger.debug("Starting optimized call_llm method with streaming.")
 
     try:
-        # Step 1: Fetch chat document and knowledge bases in one go
-        chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
-        if not chat:
-            logger.error(f"Chat not found for chat_id: {chat_id}")
-            raise ValueError("Chat not found or you do not have permission to access it.")
+        async def fetch_data_with_timeout():
+            chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
+            if not chat:
+                raise ValueError("Chat not found or you do not have permission to access it.")
+            kb_ids = chat.get("shared_knowledge_bases", [])
+            query = {"chat_id": chat_id, "deactivated": False}
+            if doc_id:
+                query = {"_id": ObjectId(doc_id)}
+            knowledge_bases_task = db.knowledge_bases.find(query).to_list(None)
+            user_settings_task = get_user_chat_settings(user_id=chat["user_id"])
+            knowledge_bases, user_settings = await asyncio.gather(knowledge_bases_task, user_settings_task)
+            kb_content = "\n".join(kb["content"] for kb in knowledge_bases) if knowledge_bases else ""
+            return chat, kb_content, user_settings
 
-        kb_ids = chat.get("shared_knowledge_bases", [])
-        query = {"chat_id": chat_id, "deactivated": False}
-        if doc_id:
-            query = {"_id": ObjectId(doc_id)}
+        chat, kb_content, user_settings = await asyncio.wait_for(fetch_data_with_timeout(), timeout=timeout)
 
-        # Fetch knowledge bases and user settings concurrently
-        knowledge_bases_task = db.knowledge_bases.find(query).to_list(None)
-        user_settings_task = get_user_chat_settings(user_id=chat["user_id"])
-        knowledge_bases, user_settings = await asyncio.gather(knowledge_bases_task, user_settings_task)
-
-        kb_content = "\n".join(kb["content"] for kb in knowledge_bases) if knowledge_bases else ""
-        logger.debug(f"Retrieved {len(knowledge_bases)} knowledge bases, content length: {len(kb_content)}.")
-
-        # Step 2: Retrieve context efficiently
         collection_name = chat_id
         if doc_id:
             context = kb_content
-            chat_history = []  # No need to process chat history if doc_id is provided
+            chat_history = []
         else:
             try:
                 rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_id=chat["user_id"])
@@ -257,47 +251,75 @@ async def call_llm(
                 logger.error(f"Error retrieving RAG chunks: {str(e)}")
                 context = kb_content
 
-        # Step 3: Prepare messages with minimal overhead
         messages = []
-        max_tokens = user_settings.get("MAX_TOKENS", 20000)
-
+        max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 4000)
         if chat_history:
-            for msg in reversed(chat_history[-50:]):  # Limit history to last 50 messages
+            for msg in reversed(chat_history[-20:]):
                 if isinstance(msg, dict):
-                    msg = ChatMessage(
-                        role=msg.get("role"),
-                        content=msg.get("content"),
-                        timestamp=msg.get("timestamp", datetime.now())
-                    )
+                    msg = ChatMessage(**msg)
                 messages.insert(0, {"role": msg.role, "content": msg.content})
-                if count_tokens(messages) > max_tokens:
-                    messages.pop(0)  # Truncate early to avoid excess computation
+                if count_tokens(messages) > max_tokens * 0.8:
                     break
 
-        # Add prompt with context
-        messages.append({"role": "user", "content": f"Context: {context}, Question: {prompt}"})
+        messages.append({"role": "user", "content": f"Context: {context}\nQuestion: {prompt}"})
         total_tokens = count_tokens(messages)
 
-        # Step 4: Handle token limit and call LLM efficiently
-        MAX_TOKEN_LIMIT = settings.MAX_TOKENS
+        MAX_TOKEN_LIMIT = min(settings.MAX_TOKENS, 4000)
         gen1 = Generate(system_prompt, chat["llm_model_name"])
-        all_responses = []
+        seen_responses = set()  # Track unique responses to avoid duplicates
+
+        async def stream_ollama_response(messages_chunk):
+            payload = {
+                "model": gen1.model_name or settings.MODEL_NAME,
+                "stream": True,
+                "messages": messages_chunk,
+                "options": {
+                    "num_ctx": max_tokens,
+                    "temperature": temperature,
+                    "num_predict": 500
+                }
+            }
+            logger.debug(f"Sending payload to Ollama: {payload}")
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    f"{settings.OLLAMA_URL}/api/chat",
+                    json=payload,
+                    timeout=aiohttp.ClientTimeout(total=timeout)
+                ) as response:
+                    if response.status != 200:
+                        raise Exception(f"Ollama API error: {response.status}")
+                    async for line in response.content:
+                        if line:
+                            data = json.loads(line.decode('utf-8'))
+                            content = data.get("message", {}).get("content", "")
+                            if content and content not in seen_responses:
+                                seen_responses.add(content)
+                                logger.debug(f"Yielding response chunk: {content}")
+                                yield {
+                                    "formatted_response": content,
+                                    "language": "unknown",
+                                    "context": context,
+                                    "total_tokens": total_tokens
+                                }
+                            if data.get("done"):
+                                break
 
         if total_tokens > MAX_TOKEN_LIMIT:
-            logger.debug(f"Total tokens ({total_tokens}) exceed {MAX_TOKEN_LIMIT}. Splitting messages.")
             message_chunks = []
             current_chunk = []
             current_chunk_tokens = 0
 
             for msg in messages:
                 msg_tokens = count_tokens([msg])
-                if msg_tokens > MAX_TOKEN_LIMIT:  # Handle oversized single message
+                if msg_tokens > MAX_TOKEN_LIMIT:
                     content = msg["content"]
                     chars_per_chunk = int(MAX_TOKEN_LIMIT * (len(content) / msg_tokens) * 0.9)
                     for i in range(0, len(content), chars_per_chunk):
                         chunk_content = content[i:i + chars_per_chunk]
                         chunk = [{"role": msg["role"], "content": chunk_content}]
-                        all_responses.append(gen1.call_ollama(chunk, max_tokens))
+                        logger.debug(f"Processing oversized chunk: {chunk_content}")
+                        async for response in stream_ollama_response(chunk):
+                            yield response
                 elif current_chunk_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
                     message_chunks.append(current_chunk)
                     current_chunk = [msg]
@@ -309,42 +331,31 @@ async def call_llm(
             if current_chunk:
                 message_chunks.append(current_chunk)
 
-            # Process chunks concurrently
-            tasks = [gen1.call_ollama(chunk, max_tokens) for chunk in message_chunks]
-            all_responses.extend(await asyncio.gather(*tasks))
+            for chunk in message_chunks:
+                logger.debug(f"Processing chunk: {chunk}")
+                async for response in stream_ollama_response(chunk):
+                    yield response
         else:
-            all_responses.append(gen1.call_ollama(messages, max_tokens))
+            logger.debug(f"Processing full message: {messages}")
+            async for response in stream_ollama_response(messages):
+                yield response
 
-        # Step 5: Format response and detect language
-        combined_response = "\n".join(all_responses)
-        formatted_response = format_response(combined_response)
-
-        try:
-            detected_language = detect(formatted_response)
-        except LangDetectException:
-            detected_language = "unknown"
-
-        # Step 6: Update session history if applicable
-        if session_id and session_id in sessions:
-            current_session = sessions[session_id]
-            current_session.messages.extend([
-                ChatMessage(role="user", content=prompt, timestamp=datetime.now()),
-                ChatMessage(role="assistant", content=formatted_response, timestamp=datetime.now())
-            ])
-            current_session.last_updated = datetime.now()
-
-        return {
-            "formatted_response": formatted_response,
-            "language": detected_language,
-            "context": context,
-            "total_tokens": total_tokens
+    except asyncio.TimeoutError:
+        logger.error(f"LLM call timed out after {timeout} seconds")
+        yield {
+            "formatted_response": f"Error: Response timed out after {timeout} seconds",
+            "language": "en",
+            "context": context if 'context' in locals() else "",
+            "total_tokens": total_tokens if 'total_tokens' in locals() else 0
         }
-
     except Exception as e:
-        logger.error(f"An error occurred in call_llm: {str(e)}", exc_info=True)
-        raise
-
-
+        logger.error(f"Error in call_llm: {str(e)}", exc_info=True)
+        yield {
+            "formatted_response": f"Error: {str(e)}",
+            "language": "en",
+            "context": context if 'context' in locals() else "",
+            "total_tokens": total_tokens if 'total_tokens' in locals() else 0
+        }
 def format_response(content: str) -> str:
     # Handle LLM output and format into Markdown (paragraphs, numbered lists, bold text)
     lines = content.split('\n')

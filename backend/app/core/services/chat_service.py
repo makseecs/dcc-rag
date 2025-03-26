@@ -1,4 +1,4 @@
-from typing import List
+from typing import AsyncGenerator, List
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
 from app.core.config import db
@@ -66,82 +66,70 @@ async def get_chat_history(chat_id: str, user_id: str) -> list:
     # Return the messages field (chat history)
     return chat
 
-async def add_message_to_chat(chat_id: str, role: str, content: str, user_id: str,title: Optional[str] = None, doc_id: str = None) -> dict:
+async def add_message_to_chat(
+    chat_id: str,
+    role: str,
+    content: str,
+    user_id: str,
+    title: Optional[str] = None,
+    doc_id: str = None
+) -> AsyncGenerator[dict, None]:
     """
-    Add a message to a specific chat, query the knowledge base for context, send it to the LLM,
-    and save the LLM's response.
+    Add a message to a chat, query the knowledge base, stream LLM response,
+    and save the final response. Returns an async generator for streaming.
     """
-    print("calling llm")
-    # Fetch the chat session to get the chat history
     chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
     if not chat:
         raise ValueError("Chat not found")
 
-    # Extract chat history for context
     chat_history = chat.get("messages", [])
-    
-    if(doc_id):
-        print("Doc Id found", doc_id)
-        try:
-            llm_res = await call_llm(
-                prompt=content,  # Use the augmented prompt with context
-                chat_id=chat_id,
-                chat_history=[],
-                session_id=str(chat["_id"]),
-                doc_id=doc_id
-            )
-        except Exception as e:
-            raise ValueError(f"Failed to generate LLM response: {str(e)}")
-    
-    else:
-        # Add the user's message to the chat history
-        user_message = ChatMessage(role=role, content=content, timestamp=datetime.utcnow()).dict()
+    user_message = ChatMessage(role=role, content=content, timestamp=datetime.utcnow()).dict()
+    if not doc_id:
         chat_history.append(user_message)
 
-        try:
-            llm_res = await call_llm(
-                prompt=content,  # Use the augmented prompt with context
-                chat_id=chat_id,
-                chat_history=chat_history,
-                session_id=str(chat["_id"])
-            )
-        except Exception as e:
-            raise ValueError(f"Failed to generate LLM response: {str(e)}")
-    llm_response = llm_res.get("formatted_response", "")
-    # Handle cases where the LLM cannot answer due to lack of context
-    if not llm_response.strip():
-        llm_response = "I cannot find this in my knowledge base."
+    try:
+        llm_res = call_llm(  
+            prompt=content,
+            chat_id=chat_id,
+            chat_history=[] if doc_id else chat_history,
+            session_id=str(chat["_id"]),
+            doc_id=doc_id
+        )
+    except Exception as e:
+        raise ValueError(f"Failed to generate LLM response: {str(e)}")
 
-    # Add the LLM's response to the chat history
-    assistant_message = ChatMessage(role="assistant", content=llm_response, timestamp=datetime.utcnow()).dict()
+    full_response = ""
+    async for chunk in llm_res:  # Iterate over the AsyncGenerator
+        full_response += chunk.get("formatted_response", "")
+        yield {
+            "type": "chunk",
+            "content": chunk.get("formatted_response", ""),
+            "language": chunk.get("language", "en"),
+            "total_tokens": chunk.get("total_tokens", 0)
+        }
+
+    if not full_response.strip():
+        full_response = "I cannot find this in my knowledge base."
+    
+    assistant_message = ChatMessage(role="assistant", content=full_response, timestamp=datetime.utcnow()).dict()
     chat_history.append(assistant_message)
 
-    # Dynamically construct the update payload
-    update_payload = {
-        "$set": {
-            "messages": chat_history  # Always include the messages field
-        }
-    }
-
-    # Add the title field only if it exists
+    update_payload = {"$set": {"messages": chat_history}}
     if title:
         update_payload["$set"]["title"] = title
-        
-    # Update the chat in the database with the new messages
-    result = await db.chats.update_one(
-        {"_id": ObjectId(chat_id)},
-        update_payload
-    )
 
+    result = await db.chats.update_one({"_id": ObjectId(chat_id)}, update_payload)
     if result.modified_count == 0:
         raise ValueError("Failed to update chat messages")
 
-    return {"message": "Message added successfully", 
-            "response": llm_response ,
-            "language": llm_res.get("language","en"), 
-            "context": llm_res.get("context",{}),
-            "total_tokens": llm_res.get("total_tokens",0),
-            }
+    yield {
+        "type": "final",
+        "message": "Message added successfully",
+        "response": full_response,
+        "language": "en",  # Adjust if language detection is added
+        "context": {},     # Adjust if context is returned
+        "total_tokens": 0  # Adjust if tokens are tracked
+    }
 
 
 # Knowledge Base Management Services

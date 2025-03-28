@@ -336,26 +336,38 @@ async def call_llm(
                                 }
 
         def format_to_markdown(text: str) -> str:
-            """Convert plain text to basic Markdown formatting"""
+            """Convert plain text to well-structured Markdown with proper line breaks and lists"""
             if not text:
                 return ""
-            
-            # Handle headers
-            if text.startswith("# "):
-                return f"#{text}"
-            elif text.startswith("## "):
-                return f"##{text}"
-            
-            # Handle lists
-            if text.startswith("- ") or text.startswith("* "):
-                return f"- {text[2:]}"
-            elif text.strip().isdigit():
-                return f"1. {text.strip()}"
 
-            # Handle bold/italic
+            # Handle headers (e.g., "QA Tasks", "Networking Tasks")
+            if re.match(r"^[A-Z][A-Za-z\s]+:$", text):
+                return f"## {text}\n"
+
+            # Handle numbered lists (e.g., "1. CI/CD Pipeline")
+            if re.match(r"^\d+\.\s", text):
+                return f"{text}\n"
+
+            # Handle bullet points (e.g., "- CI/CD Pipeline")
+            if text.startswith(("-", "*")):
+                return f"- {text[1:].strip()}\n"
+
+            # Handle tasks with subpoints (e.g., "QA Tasks1. Regression Testing")
+            if re.match(r"^[A-Za-z\s]+Tasks\d+\.\s", text):
+                parts = text.split("Tasks", 1)
+                category = parts[0].strip()
+                tasks = parts[1].strip()
+                return f"## {category} Tasks\n\n{tasks}\n"
+
+            # Handle sentences ending with periods as paragraphs
+            if text.endswith("."):
+                return f"{text}\n\n"
+
+            # Handle bold/italic (preserve existing Markdown)
             text = text.replace("**", "**").replace("__", "**").replace("*", "*").replace("_", "_")
-            
-            return text.strip()
+
+            # Default: treat as a paragraph
+            return f"{text}\n\n"
 
         # Process messages based on token count
         if total_tokens > MAX_TOKEN_LIMIT:
@@ -392,7 +404,7 @@ async def call_llm(
     except asyncio.TimeoutError:
         logger.error(f"LLM call timed out after {timeout} seconds")
         yield {
-            "formatted_response": "**Error:** Response timed out after {timeout} seconds",
+            "formatted_response": f"**Error:** Response timed out after {timeout} seconds\n",
             "language": "en",
             "context": context if 'context' in locals() else "",
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
@@ -400,83 +412,11 @@ async def call_llm(
     except Exception as e:
         logger.error(f"LLM call failed: {str(e)}")
         yield {
-            "formatted_response": f"**Error:** {str(e)}",
+            "formatted_response": f"**Error:** {str(e)}\n",
             "language": "en",
             "context": context if 'context' in locals() else "",
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
         }
-def format_response(content: str) -> str:
-    # Handle LLM output and format into Markdown (paragraphs, numbered lists, bold text)
-    lines = content.split('\n')
-    formatted_lines = []
-    current_list = []  # Track list items
-    in_list = False
-    list_number = 1  # Track numbered list progression
-
-    for line in lines:
-        line = line.strip()
-        if not line:
-            if in_list and current_list:
-                formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-                formatted_lines.append("")  # Empty line after list
-                current_list = []
-                in_list = False
-                list_number = 1  # Reset for new lists
-            else:
-                formatted_lines.append("")  # Paragraph break
-            continue
-
-        # Check for numbered list (e.g., "1.", "2.", or "1Device Sharing")
-        if re.match(r'^\d+', line) or re.match(r'^\d+\.\s', line):  # Match any number at the start or with a dot and space
-            if not in_list:
-                in_list = True
-                current_list = []
-            # Split by number and handle the text after it
-            match = re.match(r'(\d+)(.*)', line)
-            if match:
-                number, text = match.groups()
-                cleaned_text = text.strip()
-                if cleaned_text:
-                    # Capitalize the first letter of the cleaned text for consistency and format as Markdown
-                    cleaned_text = cleaned_text[0].upper() + cleaned_text[1:] if cleaned_text else cleaned_text
-                    # Extract status (Completed, In Progress, etc.) and description
-                    formatted_item = f"{cleaned_text}:"
-                    current_list.append(formatted_item)
-            continue
-
-        # Check for bold text (e.g., "**Tasks Completed by Yasser Elbatal:**" or partial bold)
-        if line.startswith('**') and line.endswith('**'):
-            if in_list and current_list:
-                formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-                current_list = []
-                in_list = False
-                list_number = 1  # Reset for new lists
-            formatted_lines.append(line)  # Keep bold markers for Markdown
-            continue
-        elif 'Tasks Completed by' in line:  # Heuristic for bold heading (if LLM doesn’t use **)
-            if in_list and current_list:
-                formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-                current_list = []
-                in_list = False
-                list_number = 1  # Reset for new lists
-            # Format heading with bold assumption
-            formatted_lines.append(f"**{line}**")  # Add bold markers for heading
-            continue
-
-        # Handle regular text (paragraphs)
-        if in_list and current_list:
-            formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-            current_list = []
-            in_list = False
-            list_number = 1  # Reset for new lists
-        formatted_lines.append(line)
-
-    if in_list and current_list:
-        formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-
-    # Join with newlines, ensuring Markdown formatting (paragraphs and lists)
-    formatted_text = '\n'.join(formatted_lines)
-    return formatted_text
 
 # Helper function for async iteration (not used here due to stream=False, but kept for consistency)
 def aiter(iterable):

@@ -17,11 +17,10 @@ from app.core.services.knowledge_base_service import (
     upload_document,
     get_user_knowledge_bases,
     toggle_knowledge_base,
-    preview_document,  # Add this import
+    preview_document,
 )
 from app.core.services.auth_service import verify_token
 from fastapi.responses import FileResponse, HTMLResponse
-import os
 
 router = APIRouter(tags=["Knowledge Base"])
 class ToggleDeactivateRequest(BaseModel):

@@ -220,66 +220,79 @@ async def call_llm(
     temperature: float = 0.3,
     timeout: int = 30
 ) -> AsyncGenerator[dict, None]:
-    logger.debug("Starting optimized call_llm method with streaming.")
+    logger.debug(f"Starting optimized call_llm for chat_id: {chat_id}")
+
+    async def fetch_data_with_timeout():
+        """Fetch chat data and settings concurrently with timeout"""
+        chat_query = {"_id": ObjectId(chat_id)}
+        chat = await db.chats.find_one(chat_query)
+        if not chat:
+            raise ValueError("Chat not found or access denied")
+
+        kb_ids = chat.get("shared_knowledge_bases", [])
+        kb_query = {"chat_id": chat_id, "deactivated": False}
+        if doc_id:
+            kb_query = {"_id": ObjectId(doc_id)}
+
+        tasks = [
+            db.knowledge_bases.find(kb_query).to_list(None),
+            get_user_chat_settings(user_id=chat["user_id"])
+        ]
+        knowledge_bases, user_settings = await asyncio.gather(*tasks)
+        kb_content = "\n".join(kb["content"] for kb in knowledge_bases) if knowledge_bases else ""
+        return chat, kb_content, user_settings
 
     try:
-        async def fetch_data_with_timeout():
-            chat = await db.chats.find_one({"_id": ObjectId(chat_id)})
-            if not chat:
-                raise ValueError("Chat not found or you do not have permission to access it.")
-            kb_ids = chat.get("shared_knowledge_bases", [])
-            query = {"chat_id": chat_id, "deactivated": False}
-            if doc_id:
-                query = {"_id": ObjectId(doc_id)}
-            knowledge_bases_task = db.knowledge_bases.find(query).to_list(None)
-            user_settings_task = get_user_chat_settings(user_id=chat["user_id"])
-            knowledge_bases, user_settings = await asyncio.gather(knowledge_bases_task, user_settings_task)
-            kb_content = "\n".join(kb["content"] for kb in knowledge_bases) if knowledge_bases else ""
-            return chat, kb_content, user_settings
-
+        # Fetch data with timeout
         chat, kb_content, user_settings = await asyncio.wait_for(fetch_data_with_timeout(), timeout=timeout)
+        max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 4000)
 
-        collection_name = chat_id
+        # Prepare context
         if doc_id:
             context = kb_content
             chat_history = []
         else:
             try:
-                rag_results = await retrieve_relevant_chunks(prompt, collection_name, user_id=chat["user_id"])
+                rag_results = await retrieve_relevant_chunks(prompt, chat_id, chat["user_id"])
                 context = "\n".join(rag_results) if rag_results else kb_content
             except Exception as e:
-                logger.error(f"Error retrieving RAG chunks: {str(e)}")
+                logger.error(f"RAG retrieval failed: {str(e)}")
                 context = kb_content
 
+        # Build message history
         messages = []
-        max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 4000)
         if chat_history:
-            for msg in reversed(chat_history[-20:]):
-                if isinstance(msg, dict):
-                    msg = ChatMessage(**msg)
+            for msg in reversed(chat_history[-20:]):  # Limit to last 20 messages
+                msg = ChatMessage(**msg) if isinstance(msg, dict) else msg
                 messages.insert(0, {"role": msg.role, "content": msg.content})
                 if count_tokens(messages) > max_tokens * 0.8:
                     break
 
-        messages.append({"role": "user", "content": f"Context: {context}\nQuestion: {prompt}"})
+        # Add user prompt with context
+        messages.append({
+            "role": "user",
+            "content": f"**Context:**\n\n{context}\n\n**Question:**\n\n{prompt}"
+        })
         total_tokens = count_tokens(messages)
-
         MAX_TOKEN_LIMIT = min(settings.MAX_TOKENS, 4000)
-        gen1 = Generate(system_prompt, chat["llm_model_name"])
-        seen_responses = set()  # Track unique responses to avoid duplicates
 
-        async def stream_ollama_response(messages_chunk):
+        # Initialize LLM generator
+        gen = Generate(system_prompt, chat["llm_model_name"])
+        model_name = gen.model_name or settings.MODEL_NAME
+
+        async def stream_ollama_response(message_chunk: List[dict]) -> AsyncGenerator[dict, None]:
+            """Stream LLM response with Markdown formatting"""
             payload = {
-                "model": gen1.model_name or settings.MODEL_NAME,
+                "model": model_name,
                 "stream": True,
-                "messages": messages_chunk,
+                "messages": message_chunk,
                 "options": {
                     "num_ctx": max_tokens,
                     "temperature": temperature,
                     "num_predict": 500
                 }
             }
-            logger.debug(f"Sending payload to Ollama: {payload}")
+
             async with aiohttp.ClientSession() as session:
                 async with session.post(
                     f"{settings.OLLAMA_URL}/api/chat",
@@ -288,26 +301,79 @@ async def call_llm(
                 ) as response:
                     if response.status != 200:
                         raise Exception(f"Ollama API error: {response.status}")
+
+                    buffer = ""  # Buffer to build complete Markdown lines
                     async for line in response.content:
-                        if line:
-                            data = json.loads(line.decode('utf-8'))
-                            content = data.get("message", {}).get("content", "")
-                            if content and content not in seen_responses:
-                                seen_responses.add(content)
-                                logger.debug(f"Yielding response chunk: {content}")
+                        if not line:
+                            continue
+
+                        data = json.loads(line.decode('utf-8'))
+                        content = data.get("message", {}).get("content", "")
+                        if content:
+                            buffer += content
+                            # Split buffer into complete lines
+                            lines = buffer.split("\n")
+                            buffer = lines[-1]  # Keep incomplete line in buffer
+                            
+                            for line in lines[:-1]:
+                                formatted_line = format_to_markdown(line.strip())
+                                if formatted_line:
+                                    yield {
+                                        "formatted_response": formatted_line,
+                                        "language": "en",  # You might want to add language detection
+                                        "context": context,
+                                        "total_tokens": total_tokens
+                                    }
+
+                        if data.get("done") and buffer:
+                            formatted_buffer = format_to_markdown(buffer.strip())
+                            if formatted_buffer:
                                 yield {
-                                    "formatted_response": content,
-                                    "language": "unknown",
+                                    "formatted_response": formatted_buffer,
+                                    "language": "en",
                                     "context": context,
                                     "total_tokens": total_tokens
                                 }
-                            if data.get("done"):
-                                break
 
+        def format_to_markdown(text: str) -> str:
+            """Convert plain text to well-structured Markdown with proper line breaks and lists"""
+            if not text:
+                return ""
+
+            # Handle headers (e.g., "QA Tasks", "Networking Tasks")
+            if re.match(r"^[A-Z][A-Za-z\s]+:$", text):
+                return f"## {text}\n"
+
+            # Handle numbered lists (e.g., "1. CI/CD Pipeline")
+            if re.match(r"^\d+\.\s", text):
+                return f"{text}\n"
+
+            # Handle bullet points (e.g., "- CI/CD Pipeline")
+            if text.startswith(("-", "*")):
+                return f"- {text[1:].strip()}\n"
+
+            # Handle tasks with subpoints (e.g., "QA Tasks1. Regression Testing")
+            if re.match(r"^[A-Za-z\s]+Tasks\d+\.\s", text):
+                parts = text.split("Tasks", 1)
+                category = parts[0].strip()
+                tasks = parts[1].strip()
+                return f"## {category} Tasks\n\n{tasks}\n"
+
+            # Handle sentences ending with periods as paragraphs
+            if text.endswith("."):
+                return f"{text}\n\n"
+
+            # Handle bold/italic (preserve existing Markdown)
+            text = text.replace("**", "**").replace("__", "**").replace("*", "*").replace("_", "_")
+
+            # Default: treat as a paragraph
+            return f"{text}\n\n"
+
+        # Process messages based on token count
         if total_tokens > MAX_TOKEN_LIMIT:
             message_chunks = []
             current_chunk = []
-            current_chunk_tokens = 0
+            current_tokens = 0
 
             for msg in messages:
                 msg_tokens = count_tokens([msg])
@@ -316,118 +382,41 @@ async def call_llm(
                     chars_per_chunk = int(MAX_TOKEN_LIMIT * (len(content) / msg_tokens) * 0.9)
                     for i in range(0, len(content), chars_per_chunk):
                         chunk_content = content[i:i + chars_per_chunk]
-                        chunk = [{"role": msg["role"], "content": chunk_content}]
-                        logger.debug(f"Processing oversized chunk: {chunk_content}")
-                        async for response in stream_ollama_response(chunk):
-                            yield response
-                elif current_chunk_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
+                        message_chunks.append([{"role": msg["role"], "content": chunk_content}])
+                elif current_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
                     message_chunks.append(current_chunk)
                     current_chunk = [msg]
-                    current_chunk_tokens = msg_tokens
+                    current_tokens = msg_tokens
                 else:
                     current_chunk.append(msg)
-                    current_chunk_tokens += msg_tokens
+                    current_tokens += msg_tokens
 
             if current_chunk:
                 message_chunks.append(current_chunk)
 
             for chunk in message_chunks:
-                logger.debug(f"Processing chunk: {chunk}")
                 async for response in stream_ollama_response(chunk):
                     yield response
         else:
-            logger.debug(f"Processing full message: {messages}")
             async for response in stream_ollama_response(messages):
                 yield response
 
     except asyncio.TimeoutError:
         logger.error(f"LLM call timed out after {timeout} seconds")
         yield {
-            "formatted_response": f"Error: Response timed out after {timeout} seconds",
+            "formatted_response": f"**Error:** Response timed out after {timeout} seconds\n",
             "language": "en",
             "context": context if 'context' in locals() else "",
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
         }
     except Exception as e:
-        logger.error(f"Error in call_llm: {str(e)}", exc_info=True)
+        logger.error(f"LLM call failed: {str(e)}")
         yield {
-            "formatted_response": f"Error: {str(e)}",
+            "formatted_response": f"**Error:** {str(e)}\n",
             "language": "en",
             "context": context if 'context' in locals() else "",
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
         }
-def format_response(content: str) -> str:
-    # Handle LLM output and format into Markdown (paragraphs, numbered lists, bold text)
-    lines = content.split('\n')
-    formatted_lines = []
-    current_list = []  # Track list items
-    in_list = False
-    list_number = 1  # Track numbered list progression
-
-    for line in lines:
-        line = line.strip()
-        if not line:
-            if in_list and current_list:
-                formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-                formatted_lines.append("")  # Empty line after list
-                current_list = []
-                in_list = False
-                list_number = 1  # Reset for new lists
-            else:
-                formatted_lines.append("")  # Paragraph break
-            continue
-
-        # Check for numbered list (e.g., "1.", "2.", or "1Device Sharing")
-        if re.match(r'^\d+', line) or re.match(r'^\d+\.\s', line):  # Match any number at the start or with a dot and space
-            if not in_list:
-                in_list = True
-                current_list = []
-            # Split by number and handle the text after it
-            match = re.match(r'(\d+)(.*)', line)
-            if match:
-                number, text = match.groups()
-                cleaned_text = text.strip()
-                if cleaned_text:
-                    # Capitalize the first letter of the cleaned text for consistency and format as Markdown
-                    cleaned_text = cleaned_text[0].upper() + cleaned_text[1:] if cleaned_text else cleaned_text
-                    # Extract status (Completed, In Progress, etc.) and description
-                    formatted_item = f"{cleaned_text}:"
-                    current_list.append(formatted_item)
-            continue
-
-        # Check for bold text (e.g., "**Tasks Completed by Yasser Elbatal:**" or partial bold)
-        if line.startswith('**') and line.endswith('**'):
-            if in_list and current_list:
-                formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-                current_list = []
-                in_list = False
-                list_number = 1  # Reset for new lists
-            formatted_lines.append(line)  # Keep bold markers for Markdown
-            continue
-        elif 'Tasks Completed by' in line:  # Heuristic for bold heading (if LLM doesn’t use **)
-            if in_list and current_list:
-                formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-                current_list = []
-                in_list = False
-                list_number = 1  # Reset for new lists
-            # Format heading with bold assumption
-            formatted_lines.append(f"**{line}**")  # Add bold markers for heading
-            continue
-
-        # Handle regular text (paragraphs)
-        if in_list and current_list:
-            formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-            current_list = []
-            in_list = False
-            list_number = 1  # Reset for new lists
-        formatted_lines.append(line)
-
-    if in_list and current_list:
-        formatted_lines.extend([f"{list_number}. {item}" for item, list_number in zip(current_list, range(list_number, list_number + len(current_list)))])
-
-    # Join with newlines, ensuring Markdown formatting (paragraphs and lists)
-    formatted_text = '\n'.join(formatted_lines)
-    return formatted_text
 
 # Helper function for async iteration (not used here due to stream=False, but kept for consistency)
 def aiter(iterable):

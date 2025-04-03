@@ -9,13 +9,13 @@
     },
     "dependencies": {
         "@ant-design/icons": "^4.8.3",
-        "antd": "^5.24.2",
+        "antd": "^5.24.6",
         "axios": "^0.27.2",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
         "react-router-dom": "^6.14.0",
         "react-scripts": "5.0.1",
-        "styled-components": "^6.1.15"
+        "styled-components": "^6.1.17"
     },
     "browserslist": {
         "production": [

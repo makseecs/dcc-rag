@@ -30,7 +30,8 @@ class ToggleDeactivateRequest(BaseModel):
 @router.post("/knowledge-bases/upload", response_model=dict)
 async def upload_document_endpoint(
     file: UploadFile = File(...),
-    chat_id: str = Form(...),  # Add chat_id as a required form field
+    chat_id: str = Form(...),
+    file_type:str = Form(...),
     authorization: str = Header(None)
 ):
     """
@@ -51,6 +52,7 @@ async def upload_document_endpoint(
             user_id=user_id,
             file_name=file.filename,
             file_content=file_content,
+            file_type=file_type,
             chat_id=chat_id,
             embedding_model_name=settings.EMBEDDING_MODEL 
         )

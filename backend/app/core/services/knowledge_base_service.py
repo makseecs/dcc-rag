@@ -140,9 +140,10 @@ async def split_document_into_chunks(documents: List[Dict],
         logger.error(f"Error splitting documents: {str(e)}")
         raise
 
-async def upload_document(user_id: str, file_name: str, file_content: bytes, chat_id: str, embedding_model_name: str) -> Dict:
+async def upload_document(user_id: str, file_name: str, file_content: bytes, file_type: str, chat_id: str, embedding_model_name: str) -> Dict:
     try:
-        extracted_text = await process_file(file_name, file_content)
+        logger.debug(f"Uploading document: {file_name} of type: {file_type} for user: {user_id} and chat: {chat_id}")
+        extracted_text = await process_file(file_name, file_content, file_type)
         server_file_path = await save_file_to_server(file_content, file_name, user_id)
         
         document = [{
@@ -338,7 +339,7 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
         logger.error(f"Error retrieving chunks: {str(e)}")
         raise
     
-async def process_file(file_name: str, file_content: bytes) -> str:
+async def process_file(file_name: str, file_content: bytes, file_type: str) -> str:
     processor = DocumentProcessor()
     with tempfile.NamedTemporaryFile(delete=False, suffix=f".{file_name.split('.')[-1]}") as temp_file:
         temp_file.write(file_content)
@@ -347,7 +348,7 @@ async def process_file(file_name: str, file_content: bytes) -> str:
         if file_name.lower().endswith((".png", ".jpg", ".jpeg")):
             extracted_text = await processor.process_image(file_name, file_content)
         elif file_name.endswith(".pdf"):
-            extracted_text = await processor.process_pdf(file_name, file_content)
+            extracted_text = await processor.process_pdf(file_content, file_type)
         elif file_name.endswith(".txt"):
             extracted_text = processor.process_txt(file_content)
         else:

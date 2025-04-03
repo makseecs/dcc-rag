@@ -249,7 +249,8 @@ const ChatContent = ({ chat, fetchChats }) => {
       const response = await documentApi.uploadDocument(
         token,
         formData,
-        chat.chat_id
+        chat.chat_id,
+        documentType
       );
       if (response.status === 200) {
         message.success("Document uploaded successfully!");

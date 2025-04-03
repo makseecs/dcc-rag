@@ -5,8 +5,9 @@ const apiUrl = axios.create({
 });
 
 export const documentApi = {
-  uploadDocument: (token, formData, chat_id) => {
+  uploadDocument: (token, formData, chat_id, documentType) => {
     formData.append("chat_id", chat_id);
+    formData.append("file_type", documentType);
     return apiUrl.post("/knowledge_base/knowledge-bases/upload", formData, {
       headers: { Authorization: `Bearer ${token}` },
     });

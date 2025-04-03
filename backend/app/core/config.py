@@ -49,7 +49,7 @@ Provide a summary at the end of your response that is directly related to the qu
     MODEL_NAME: str = os.getenv("MODEL_NAME", "llama3.1")
     LLM_URL_EMBEDDINGS: str = os.getenv("LLM_URL_EMBEDDINGS", "http://gaztec.ddns.net:11434/api/embeddings")
     OLLAMA_URL: str = os.getenv("OLLAMA_URL", "http://gaztec.ddns.net:11434")
-    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L12-v2")
     BATCH_SIZE: int = 50
     REDIS_URL: str = "redis://localhost:6380"
     CHROMA_PATH: str = os.getenv("CHROMA_PATH" ,"./demo-rag-chroma")
@@ -57,7 +57,7 @@ Provide a summary at the end of your response that is directly related to the qu
     HISTORY_SIZE: int = os.getenv("HISTORY_SIZE", 5)
 
     # MongoDB Configuration
-    MONGO_URI: str = os.getenv("MONGO_URI", "mongodb://dcc_ai:5t4r3e2w!Q@localhost:27017/?authSource=rag_chat")
+    MONGO_URI: str = os.getenv("MONGO_URI", "mongodb://aun:5t4r3e2w!Q@localhost:27017/admin")
     DATABASE_NAME: str = os.getenv("DATABASE_NAME", "rag_chat")
     
     SECRET_KEY: str= os.getenv("SECRET","your_secret_key_for_jwt")

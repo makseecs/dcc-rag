@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 from app.core.services.knowledge_base_service import (
-    remove_knowledge_base_from_chat,
+    remove_uploaded_document,
     upload_document,
     get_user_knowledge_bases,
     toggle_knowledge_base,
@@ -137,7 +137,7 @@ async def remove_kb_from_chat_endpoint(
     chat_id: str = Query(..., description="The ID of the chat")
 ):
     try:
-        await remove_knowledge_base_from_chat(user_id, kb_id, chat_id)
+        await remove_uploaded_document( kb_id, chat_id, user_id)
         return {"message": "Knowledge base removed from chat successfully."}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

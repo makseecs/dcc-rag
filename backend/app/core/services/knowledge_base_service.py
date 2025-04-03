@@ -1,6 +1,7 @@
 import os
 import tempfile
 import requests
+import jwt
 import json
 import aiofiles
 import faiss
@@ -11,6 +12,8 @@ from nltk.tokenize import sent_tokenize
 
 from datetime import datetime
 from typing import List, Dict
+
+from motor.motor_asyncio import AsyncIOMotorClient
 
 import numpy as np
 from pymongo import MongoClient
@@ -25,7 +28,7 @@ nltk.download('punkt')
 
 import logging
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
 FAISS_INDEX_DIR = os.path.join(os.getcwd(), "faiss_indexes")
@@ -55,7 +58,8 @@ async def generate_embeddings(texts: List[str]) -> np.ndarray:
 async def split_document_into_chunks(documents: List[Dict], 
                                    max_chunk_size: int = 5000,
                                    min_chunk_size: int = 2000,
-                                   similarity_threshold: float = 0.7) -> List[Dict]:
+                                   similarity_threshold: float = 0.7,
+                                   embedding_model_name: str = "all-MiniLM-L12-v2") -> List[Dict]:
     try:
         chunked_docs = []
         for doc in documents:
@@ -70,14 +74,22 @@ async def split_document_into_chunks(documents: List[Dict],
             current_length = 0
             previous_embedding = None
             sentence_embeddings = await generate_embeddings(sentences)
+            page_number = doc["metadata"].get("page_number", 1)
 
-            for sentence, embedding in zip(sentences, sentence_embeddings):
+            for chunk_num, (sentence, embedding) in enumerate(zip(sentences, sentence_embeddings)):
                 sentence_length = len(sentence)
 
                 if (current_length + sentence_length > max_chunk_size and current_length >= min_chunk_size) and current_chunk:
                     chunked_docs.append({
                         "content": " ".join(current_chunk),
-                        "metadata": {**doc["metadata"], "chunk_id": len(chunked_docs), "timestamp": datetime.utcnow()}
+                        "metadata": {
+                            **doc["metadata"], 
+                            "chunk_id": len(chunked_docs),
+                            "chunk_number": chunk_num,
+                            "page_number": page_number,
+                            "embedding_model": embedding_model_name,
+                            "timestamp": datetime.utcnow()
+                        }
                     })
                     current_chunk = [sentence]
                     current_length = sentence_length
@@ -89,7 +101,14 @@ async def split_document_into_chunks(documents: List[Dict],
                     if similarity < similarity_threshold and current_length >= min_chunk_size and current_chunk:
                         chunked_docs.append({
                             "content": " ".join(current_chunk),
-                            "metadata": {**doc["metadata"], "chunk_id": len(chunked_docs), "timestamp": datetime.utcnow()}
+                            "metadata": {
+                                **doc["metadata"],
+                                "chunk_id": len(chunked_docs),
+                                "chunk_number": chunk_num,
+                                "page_number": page_number,
+                                "embedding_model": embedding_model_name,
+                                "timestamp": datetime.utcnow()
+                            }
                         })
                         current_chunk = [sentence]
                         current_length = sentence_length
@@ -103,16 +122,17 @@ async def split_document_into_chunks(documents: List[Dict],
                 previous_embedding = embedding
 
             if current_chunk:
-                if current_length < min_chunk_size and chunked_docs:
-                    last_chunk = chunked_docs.pop()
-                    last_chunk["content"] += " " + " ".join(current_chunk)
-                    last_chunk["metadata"]["timestamp"] = datetime.utcnow()
-                    chunked_docs.append(last_chunk)
-                else:
-                    chunked_docs.append({
-                        "content": " ".join(current_chunk),
-                        "metadata": {**doc["metadata"], "chunk_id": len(chunked_docs), "timestamp": datetime.utcnow()}
-                    })
+                chunked_docs.append({
+                    "content": " ".join(current_chunk),
+                    "metadata": {
+                        **doc["metadata"],
+                        "chunk_id": len(chunked_docs),
+                        "chunk_number": len(sentences),  # Use last sentence index
+                        "page_number": page_number,
+                        "embedding_model": embedding_model_name,
+                        "timestamp": datetime.utcnow()
+                    }
+                })
 
         logger.info(f"Split {len(documents)} documents into {len(chunked_docs)} chunks")
         return chunked_docs
@@ -131,11 +151,12 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
                 "user_id": user_id,
                 "file_name": file_name,
                 "chat_id": chat_id,
+                "page_number": 1,
                 "created_at": datetime.utcnow()
             }
         }]
 
-        chunks = await split_document_into_chunks(document)
+        chunks = await split_document_into_chunks(document, embedding_model_name=embedding_model_name)
         
         kb_data = KnowledgeBase(
             user_id=user_id,
@@ -147,7 +168,7 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
             created_at=datetime.now(),
             shared_with_chats=[chat_id],
             deactivated=False,
-            embedding_modal=embedding_model_name or "all-MiniLM-L6-v2"
+            embedding_modal=embedding_model_name or "all-MiniLM-L12-v2"
         ).dict()
         
         result = await db.knowledge_bases.insert_one(kb_data)
@@ -179,7 +200,10 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
                 "kb_id": kb_id,
                 "deactivated": False,
                 "createdAt": datetime.utcnow(),
-                "metadata": chunk["metadata"]
+                "metadata": {
+                    **chunk["metadata"],
+                    "embedding_model": embedding_model_name
+                }
             }
             for chunk, embedding in zip(chunks, embeddings)
         ]
@@ -195,12 +219,10 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, cha
 async def _build_faiss_index(embeddings: np.ndarray, doc_ids: List[str], chat_id: str, kb_id: str):
     try:
         embeddings = embeddings.astype('float32')
-        # Use IndexHNSWFlat and handle cosine similarity manually
-        index = faiss.IndexHNSWFlat(DIMENSION, 32)  # 32 neighbors
+        index = faiss.IndexHNSWFlat(DIMENSION, 32)
         index.hnsw.efConstruction = 200
         index.hnsw.efSearch = 100
         
-        # Normalize embeddings for cosine similarity
         faiss.normalize_L2(embeddings)
         index.add(embeddings)
         
@@ -210,25 +232,25 @@ async def _build_faiss_index(embeddings: np.ndarray, doc_ids: List[str], chat_id
         faiss.write_index(index, index_path)
         async with aiofiles.open(mapping_path, 'w') as f:
             await f.write(json.dumps(doc_ids))
-        logger.info(f"FAISS HNSW index built and saved for {chat_id}_{kb_id}")
+        logger.info(f"FAISS HNSW index built and saved for {chat_id}_{kb_id} with {index.ntotal} embeddings")
     except Exception as e:
         logger.error(f"Error building FAISS index: {str(e)}")
         raise
 
-async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_k: int = 5, similarity_threshold: float = 0.75) -> List[str]:
+async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_k: int = 5, similarity_threshold: float = 0.5) -> List[str]:
     try:
-        # Generate and normalize query embedding
         query_embedding = await generate_embeddings([prompt])
         query_embedding = query_embedding.astype('float32')
         faiss.normalize_L2(query_embedding)
+        logger.debug(f"Query embedding generated: {query_embedding.shape}")
 
-        # Find all knowledge bases for this chat
         kb_docs = await db.knowledge_bases.find({"chat_id": chat_id, "user_id": user_id, "deactivated": False}).to_list(length=None)
         if not kb_docs:
             logger.info(f"No knowledge bases found for chat_id: {chat_id}")
             return []
 
         relevant_chunks = []
+        seen_chunks = set()
         embeddings_collection = db["embeddings"]
 
         for kb_doc in kb_docs:
@@ -240,42 +262,82 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
                 logger.warning(f"Index or mapping not found for {chat_id}_{kb_id}")
                 continue
 
-            # Load the pre-built HNSW index
             index = faiss.read_index(index_path)
             async with aiofiles.open(mapping_path, 'r') as f:
                 doc_ids = json.loads(await f.read())
+            logger.debug(f"Loaded index with {index.ntotal} embeddings, doc_ids: {len(doc_ids)}")
 
-            # Search with HNSW
-            distances, indices = index.search(query_embedding, top_k * 2)
-            
-            # Convert L2 distances to cosine similarity (since embeddings are normalized)
-            # For normalized vectors, cosine similarity = 1 - (L2_distance^2 / 2)
+            distances, indices = index.search(query_embedding, top_k * 3)
+            logger.debug(f"Search results - distances: {distances[0]}, indices: {indices[0]}")
+
             valid_results = []
             for dist, idx in zip(distances[0], indices[0]):
                 if idx != -1:
-                    similarity = 1 - (dist * dist / 2)  # Convert L2 distance to cosine similarity
+                    similarity = 1 - (dist * dist / 2)
+                    logger.debug(f"Idx: {idx}, Distance: {dist}, Similarity: {similarity}")
                     if similarity >= similarity_threshold:
                         valid_results.append((dist, idx))
 
-            # Sort by distance (ascending) and take top_k
-            valid_results = sorted(valid_results, key=lambda x: x[0])[:top_k]
-            top_indices = [idx for _, idx in valid_results]
-            top_doc_ids = [ObjectId(doc_ids[idx]) for idx in top_indices if idx < len(doc_ids)]
+            if not valid_results:
+                logger.warning(f"No chunks met similarity threshold {similarity_threshold} for kb_id: {kb_id}")
+                continue
 
-            # Fetch the actual chunks
-            chunks = await embeddings_collection.find({
+            valid_results = sorted(valid_results, key=lambda x: x[0])[:top_k]
+            top_indices = [idx for _, idx in valid_results if idx < len(doc_ids)]
+            top_doc_ids = [ObjectId(doc_ids[idx]) for idx in top_indices]
+            logger.debug(f"Top doc IDs: {top_doc_ids}")
+
+            main_chunks = await embeddings_collection.find({
                 "_id": {"$in": top_doc_ids},
                 "chat_id": chat_id,
                 "deactivated": False
             }).to_list(length=None)
+            logger.debug(f"Retrieved {len(main_chunks)} main chunks")
 
-            relevant_chunks.extend([chunk["text"] for chunk in chunks])
+            for chunk in main_chunks:
+                if chunk["_id"] in seen_chunks:
+                    continue
 
-        logger.info(f"Retrieved {len(relevant_chunks)} relevant chunks for query")
-        return relevant_chunks[:top_k]
+                chunk_num = chunk["metadata"]["chunk_number"]
+                embedding_model = chunk["metadata"]["embedding_model"]
+                kb_id = chunk["kb_id"]
+
+                prev_chunk = await embeddings_collection.find_one({
+                    "chat_id": chat_id,
+                    "kb_id": kb_id,
+                    "metadata.chunk_number": chunk_num - 1,
+                    "metadata.embedding_model": embedding_model,
+                    "deactivated": False
+                })
+
+                next_chunk = await embeddings_collection.find_one({
+                    "chat_id": chat_id,
+                    "kb_id": kb_id,
+                    "metadata.chunk_number": chunk_num + 1,
+                    "metadata.embedding_model": embedding_model,
+                    "deactivated": False
+                })
+
+                if prev_chunk and prev_chunk["_id"] not in seen_chunks:
+                    relevant_chunks.append(prev_chunk["text"])
+                    seen_chunks.add(prev_chunk["_id"])
+                    logger.debug(f"Added previous chunk: {prev_chunk['_id']}")
+
+                relevant_chunks.append(chunk["text"])
+                seen_chunks.add(chunk["_id"])
+                logger.debug(f"Added main chunk: {chunk['_id']}")
+
+                if next_chunk and next_chunk["_id"] not in seen_chunks:
+                    relevant_chunks.append(next_chunk["text"])
+                    seen_chunks.add(next_chunk["_id"])
+                    logger.debug(f"Added next chunk: {next_chunk['_id']}")
+
+        logger.info(f"Retrieved {len(relevant_chunks)} relevant chunks with context for query")
+        return relevant_chunks[:top_k * 3]
     except Exception as e:
         logger.error(f"Error retrieving chunks: {str(e)}")
         raise
+    
 async def process_file(file_name: str, file_content: bytes) -> str:
     processor = DocumentProcessor()
     with tempfile.NamedTemporaryFile(delete=False, suffix=f".{file_name.split('.')[-1]}") as temp_file:
@@ -341,13 +403,123 @@ async def share_knowledge_base_with_chat(user_id: str, kb_id: str, chat_id: str)
         {"$addToSet": {"shared_with_chats": chat_id}}
     )
 
-async def remove_knowledge_base_from_chat(user_id: str, kb_id: str, chat_id: str):
-    kb = await db.knowledge_bases.find_one({"_id": ObjectId(kb_id)})
-    if not kb:
-        raise ValueError("Knowledge base not found or you do not have permission to access it.")
+async def remove_uploaded_document(kb_id: str, chat_id: str, user_id: str) -> Dict[str, str]:
+    """
+    Remove an uploaded document, its chunks, server file, FAISS index, and related database entries.
     
-    await db.knowledge_bases.delete_one({"_id": ObjectId(kb_id)})
+    Args:
+        kb_id (str): The knowledge base ID of the document to remove.
+        chat_id (str): The chat ID associated with the document.
+        user_id (str): The user ID or JWT token of the user who uploaded the document.
+        jwt_secret (str): The secret key used to decode the JWT token.
+    
+    Returns:
+        Dict[str, str]: A dictionary with a status message indicating the result of the operation.
+    
+    Raises:
+        Exception: If any part of the removal process fails.
+    """
+    try:
+        # Decode JWT token if provided
+        if user_id.startswith("eyJ"):
+            try:
+                decoded_token = jwt.decode(user_id, settings.SECRET_KEY, algorithms=["HS256"])
+                actual_user_id = decoded_token.get("sub")
+                if not actual_user_id:
+                    raise ValueError("Invalid JWT token: no 'sub' field found")
+                user_id = actual_user_id
+                logger.debug(f"Decoded user_id from JWT: {user_id}")
+            except jwt.InvalidTokenError as e:
+                logger.error(f"Failed to decode JWT token: {str(e)}")
+                return {"status": "error", "message": f"Invalid JWT token: {str(e)}"}
+        else:
+            logger.debug(f"Using provided user_id: {user_id}")
 
+        # Initialize asynchronous MongoDB client
+       
+        kb_collection = db["knowledge_bases"]
+        embeddings_collection = db["embeddings"]
+        chats_collection = db["chats"]
+
+        # Step 1: Verify the knowledge base exists and belongs to the user
+        kb_query = {"_id": ObjectId(kb_id), "chat_id": chat_id, "user_id": user_id}
+        kb_doc = await kb_collection.find_one(kb_query)
+        if not kb_doc:
+            logger.error(f"Knowledge base with ID {kb_id} not found for chat_id {chat_id} and user_id {user_id}")
+            return {"status": "error", "message": "Knowledge base not found or access denied"}
+
+        # Step 2: Remove the document file from the server
+        file_path = kb_doc.get("file_path")
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+                logger.info(f"Removed document file from server: {file_path}")
+            except OSError as e:
+                logger.error(f"Failed to remove file {file_path}: {str(e)}")
+                raise Exception(f"Failed to remove file from server: {str(e)}")
+        else:
+            logger.warning(f"No file found at path: {file_path}")
+
+        # Step 3: Remove FAISS index and mapping files
+        FAISS_INDEX_DIR = os.path.join(os.getcwd(), "faiss_indexes")
+        index_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_hnsw.index")
+        mapping_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_id_mapping.json")
+
+        if os.path.exists(index_path):
+            try:
+                os.remove(index_path)
+                logger.info(f"Removed FAISS index: {index_path}")
+            except OSError as e:
+                logger.error(f"Failed to remove FAISS index {index_path}: {str(e)}")
+                raise Exception(f"Failed to remove FAISS index: {str(e)}")
+        else:
+            logger.warning(f"FAISS index not found: {index_path}")
+
+        if os.path.exists(mapping_path):
+            try:
+                os.remove(mapping_path)
+                logger.info(f"Removed FAISS mapping: {mapping_path}")
+            except OSError as e:
+                logger.error(f"Failed to remove FAISS mapping {mapping_path}: {str(e)}")
+                raise Exception(f"Failed to remove FAISS mapping: {str(e)}")
+        else:
+            logger.warning(f"FAISS mapping not found: {mapping_path}")
+
+        # Step 4: Remove embeddings from the embeddings collection
+        embeddings_result = await embeddings_collection.delete_many({
+            "kb_id": kb_id,
+            "chat_id": chat_id,
+            "user_id": user_id
+        })
+        logger.info(f"Deleted {embeddings_result.deleted_count} embeddings for kb_id: {kb_id}")
+
+        # Step 5: Remove the knowledge base entry
+        kb_result = await kb_collection.delete_one(kb_query)
+        if kb_result.deleted_count == 1:
+            logger.info(f"Deleted knowledge base entry for kb_id: {kb_id}")
+        else:
+            logger.warning(f"No knowledge base entry deleted for kb_id: {kb_id}")
+
+        # Step 6: Update the chat's shared_knowledge_bases
+        chat_update_result = await chats_collection.update_one(
+            {"_id": ObjectId(chat_id), "user_id": user_id},
+            {"$pull": {"shared_knowledge_bases": kb_id}}
+        )
+        if chat_update_result.modified_count > 0:
+            logger.info(f"Removed kb_id {kb_id} from chat {chat_id}'s shared_knowledge_bases")
+        else:
+            logger.debug(f"No update needed for chat {chat_id}'s shared_knowledge_bases")
+
+        return {"status": "success", "message": f"Successfully removed document and associated data for kb_id: {kb_id}"}
+
+    except Exception as e:
+        logger.error(f"Error removing document for kb_id {kb_id}: {str(e)}")
+        return {"status": "error", "message": f"Failed to remove document: {str(e)}"}
+    
+    finally:
+        logger.info(f"Removed kb_id {kb_id} from chat {chat_id}'s shared_knowledge_bases")
+
+        
 async def update_collection_deactivation(chat_id: str, user_id: str, deactivated: bool, doc_name: str):
     try:
         now = datetime.utcnow()

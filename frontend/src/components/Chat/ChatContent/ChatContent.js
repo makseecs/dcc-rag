@@ -60,7 +60,7 @@ const ChatContent = ({ chat, fetchChats }) => {
 
     // Ensure WebSocket URL matches your backend
     wsRef.current = new WebSocket(
-      `ws://localhost:8001/api/websocket/ws/chat?token=${token}`
+      `${process.env.REACT_APP_WEBSOCKET_URL}/chat?token=${token}`
     );
 
     wsRef.current.onopen = () => {

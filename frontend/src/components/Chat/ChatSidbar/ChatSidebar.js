@@ -143,7 +143,11 @@ const ChatSidebar = ({
       </div>
       <List
         dataSource={chats}
-        style={{ padding: "8px" }}
+        style={{
+          padding: "8px",
+          maxHeight: "calc(100vh - 280px)",
+          overflowY: "scroll",
+        }}
         renderItem={(chat) => (
           <List.Item
             onMouseEnter={(e) => {

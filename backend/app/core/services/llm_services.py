@@ -247,17 +247,52 @@ async def call_llm(
         chat, kb_content, user_settings = await asyncio.wait_for(fetch_data_with_timeout(), timeout=timeout)
         max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 4000)
 
-        # Prepare context
+        # Prepare context with enhanced metadata
         if doc_id:
             context = kb_content
+            context_metadata = {"source": f"Document ID: {doc_id}"}
             chat_history = []
         else:
             try:
                 rag_results = await retrieve_relevant_chunks(prompt, chat_id, chat["user_id"])
-                context = "\n".join(rag_results) if rag_results else kb_content
+                if rag_results:
+                    # Fetch additional metadata for each chunk
+                    embeddings_collection = db["embeddings"]
+                    chunk_details = await embeddings_collection.find({
+                        "text": {"$in": rag_results},
+                        "chat_id": chat_id,
+                        "deactivated": False
+                    }).to_list(length=None)
+
+                    # Build context with metadata
+                    context_lines = []
+                    for chunk in chunk_details:
+                        meta = chunk["metadata"]
+                        context_lines.append(
+                            f"**Chunk {meta['chunk_number']} (Page {meta['page_number']}) - Model: {meta['embedding_model']}**\n"
+                            f"{chunk['text']}\n"
+                        )
+                    context = "\n".join(context_lines)
+                    context_metadata = {
+                        "chunks": [
+                            {
+                                "chunk_number": c["metadata"]["chunk_number"],
+                                "page_number": c["metadata"]["page_number"],
+                                "embedding_model": c["metadata"]["embedding_model"]
+                            } for c in chunk_details
+                        ]
+                    }
+                else:
+                    # Fallback: Use a truncated version of kb_content instead of the whole document
+                    logger.warning(f"No relevant chunks found, falling back to truncated knowledge base")
+                    max_context_chars = 5000  # Limit fallback context to ~5000 characters
+                    context = kb_content[:max_context_chars] + ("..." if len(kb_content) > max_context_chars else "")
+                    context_metadata = {"source": "Truncated knowledge base", "warning": "No relevant chunks found"}
             except Exception as e:
                 logger.error(f"RAG retrieval failed: {str(e)}")
-                context = kb_content
+                max_context_chars = 5000
+                context = kb_content[:max_context_chars] + ("..." if len(kb_content) > max_context_chars else "")
+                context_metadata = {"source": "Truncated knowledge base", "error": str(e)}
 
         # Build message history
         messages = []
@@ -268,7 +303,7 @@ async def call_llm(
                 if count_tokens(messages) > max_tokens * 0.8:
                     break
 
-        # Add user prompt with context
+        # Add user prompt with enriched context
         messages.append({
             "role": "user",
             "content": f"**Context:**\n\n{context}\n\n**Question:**\n\n{prompt}"
@@ -281,7 +316,7 @@ async def call_llm(
         model_name = gen.model_name or settings.MODEL_NAME
 
         async def stream_ollama_response(message_chunk: List[dict]) -> AsyncGenerator[dict, None]:
-            """Stream LLM response with Markdown formatting"""
+            """Stream LLM response with Markdown formatting and enhanced metadata"""
             payload = {
                 "model": model_name,
                 "stream": True,
@@ -311,7 +346,6 @@ async def call_llm(
                         content = data.get("message", {}).get("content", "")
                         if content:
                             buffer += content
-                            # Split buffer into complete lines
                             lines = buffer.split("\n")
                             buffer = lines[-1]  # Keep incomplete line in buffer
                             
@@ -320,8 +354,9 @@ async def call_llm(
                                 if formatted_line:
                                     yield {
                                         "formatted_response": formatted_line,
-                                        "language": "en",  # You might want to add language detection
+                                        "language": "en",
                                         "context": context,
+                                        "context_metadata": context_metadata,
                                         "total_tokens": total_tokens
                                     }
 
@@ -332,6 +367,7 @@ async def call_llm(
                                     "formatted_response": formatted_buffer,
                                     "language": "en",
                                     "context": context,
+                                    "context_metadata": context_metadata,
                                     "total_tokens": total_tokens
                                 }
 
@@ -340,19 +376,19 @@ async def call_llm(
             if not text:
                 return ""
 
-            # Handle headers (e.g., "QA Tasks", "Networking Tasks")
+            # Handle headers
             if re.match(r"^[A-Z][A-Za-z\s]+:$", text):
                 return f"## {text}\n"
 
-            # Handle numbered lists (e.g., "1. CI/CD Pipeline")
+            # Handle numbered lists
             if re.match(r"^\d+\.\s", text):
                 return f"{text}\n"
 
-            # Handle bullet points (e.g., "- CI/CD Pipeline")
+            # Handle bullet points
             if text.startswith(("-", "*")):
                 return f"- {text[1:].strip()}\n"
 
-            # Handle tasks with subpoints (e.g., "QA Tasks1. Regression Testing")
+            # Handle tasks with subpoints
             if re.match(r"^[A-Za-z\s]+Tasks\d+\.\s", text):
                 parts = text.split("Tasks", 1)
                 category = parts[0].strip()
@@ -363,7 +399,7 @@ async def call_llm(
             if text.endswith("."):
                 return f"{text}\n\n"
 
-            # Handle bold/italic (preserve existing Markdown)
+            # Preserve existing Markdown
             text = text.replace("**", "**").replace("__", "**").replace("*", "*").replace("_", "_")
 
             # Default: treat as a paragraph
@@ -407,6 +443,7 @@ async def call_llm(
             "formatted_response": f"**Error:** Response timed out after {timeout} seconds\n",
             "language": "en",
             "context": context if 'context' in locals() else "",
+            "context_metadata": context_metadata if 'context_metadata' in locals() else {},
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
         }
     except Exception as e:
@@ -415,9 +452,10 @@ async def call_llm(
             "formatted_response": f"**Error:** {str(e)}\n",
             "language": "en",
             "context": context if 'context' in locals() else "",
+            "context_metadata": context_metadata if 'context_metadata' in locals() else {},
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
         }
-
+        
 # Helper function for async iteration (not used here due to stream=False, but kept for consistency)
 def aiter(iterable):
     return AsyncIteratorWrapper(iterable)

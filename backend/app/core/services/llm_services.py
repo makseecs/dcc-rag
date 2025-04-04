@@ -254,7 +254,8 @@ async def call_llm(
             chat_history = []
         else:
             try:
-                rag_results = await retrieve_relevant_chunks(prompt, chat_id, chat["user_id"])
+                user_settings = await get_user_chat_settings(chat["user_id"])
+                rag_results = await retrieve_relevant_chunks(prompt, chat_id, chat["user_id"], user_settings.get('TOP_K', settings.TOP_K) , user_settings.get('SIMILARITY_THRESHOLD', settings.SIMILARITY_THRESHOLD),  )
                 if rag_results:
                     # Fetch additional metadata for each chunk
                     embeddings_collection = db["embeddings"]
@@ -545,6 +546,10 @@ async def get_user_chat_settings(user_id: str) -> dict:
         "MAX_TOKENS": settings.MAX_TOKENS,
         "CHUNK_SIZE": settings.CHUNK_SIZE,
         "CHUNK_OVERLAP": settings.CHUNK_OVERLAP,
+        "SIMILARITY_THRESHOLD": settings.SIMILARITY_THRESHOLD,
+        "EMBEDDING_MODEL": settings.EMBEDDING_MODEL,
+        "BATCH_SIZE": settings.BATCH_SIZE,
+      
     }
 
     # Fetch the user's settings from the database

@@ -25,6 +25,7 @@ import api from "../../../services/api";
 import { OCRProcessingModal } from "../../OcrProcessingModal/OcrProcessingModal";
 import SummarizeModal from "../../SummarizeModal/SummarizeModal";
 import UploadModal from "../../UploadModal/UploadModal";
+import { DocumentLoadingModal } from "../../DocumentLoadingModal/DocumentLoadingModal";
 
 const { Option } = Select;
 
@@ -40,17 +41,18 @@ const ChatContent = ({ chat, fetchChats }) => {
   const chatContainerRef = useRef(null);
   const [llmModel, setLlmModel] = useState("llama3.1");
   const [previewVisible, setPreviewVisible] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState({
     url: "",
     type: "",
     name: "",
+    isHtml: false,
   });
   const [uploadFile, setUploadFile] = useState(null);
   const wsRef = useRef(null);
   const { Title, Text } = Typography;
   const [loadingStates, setLoadingStates] = useState({});
 
-  // WebSocket setup and cleanup
   useEffect(() => {
     const token = localStorage.getItem("token");
     if (!token) {
@@ -58,7 +60,6 @@ const ChatContent = ({ chat, fetchChats }) => {
       return;
     }
 
-    // Ensure WebSocket URL matches your backend
     wsRef.current = new WebSocket(
       `${process.env.REACT_APP_WEBSOCKET_URL}/chat?token=${token}`
     );
@@ -126,7 +127,6 @@ const ChatContent = ({ chat, fetchChats }) => {
       console.log("WebSocket closed:", event.code, event.reason);
     };
 
-    // Fetch initial data
     fetchChatHistory(chat.chat_id);
     fetchDocumentsForChat(chat.chat_id);
     fetchLlmModels();
@@ -236,7 +236,7 @@ const ChatContent = ({ chat, fetchChats }) => {
         "Cannot send message: WebSocket connection not established."
       );
       setLoading(false);
-      setChatHistory((prev) => prev.slice(0, -2)); // Remove pending messages
+      setChatHistory((prev) => prev.slice(0, -2));
     }
   };
 
@@ -321,6 +321,7 @@ const ChatContent = ({ chat, fetchChats }) => {
   };
 
   const handlePreviewDocument = async (doc) => {
+    setPreviewLoading(true);
     try {
       const token = localStorage.getItem("token");
       const response = await documentApi.previewDocument(token, doc.kb_id);
@@ -333,6 +334,7 @@ const ChatContent = ({ chat, fetchChats }) => {
           url: URL.createObjectURL(blob),
           type: fileExt,
           name: doc.name,
+          isHtml: false,
         };
       } else if (fileExt === "pdf") {
         const blob = new Blob([response.data], { type: "application/pdf" });
@@ -340,6 +342,7 @@ const ChatContent = ({ chat, fetchChats }) => {
           url: URL.createObjectURL(blob),
           type: fileExt,
           name: doc.name,
+          isHtml: false,
         };
       } else if (["doc", "docx"].includes(fileExt)) {
         const decoder = new TextDecoder("utf-8");
@@ -351,7 +354,7 @@ const ChatContent = ({ chat, fetchChats }) => {
           isHtml: true,
         };
       } else {
-        preview = { url: response.data, type: fileExt, name: doc.name };
+        preview = { url: response.data, type: fileExt, name: doc.name, isHtml: false };
       }
 
       setPreviewData(preview);
@@ -359,6 +362,8 @@ const ChatContent = ({ chat, fetchChats }) => {
     } catch (error) {
       console.error("Failed to preview document:", error);
       message.error("Failed to preview document.");
+    } finally {
+      setPreviewLoading(false);
     }
   };
 
@@ -367,17 +372,24 @@ const ChatContent = ({ chat, fetchChats }) => {
       URL.revokeObjectURL(previewData.url);
     }
     setPreviewVisible(false);
+    setPreviewData({ url: "", type: "", name: "", isHtml: false });
   };
 
   const renderPreviewContent = () => {
-    const { url, type, name } = previewData;
+    const { url, type, name, isHtml } = previewData;
+    if (previewLoading) return <Spin tip="Loading preview..." />;
+
     switch (type) {
       case "pdf":
         return (
           <iframe
             src={url}
-            style={{ width: "100%", height: "80vh" }}
             title={name}
+            style={{
+              width: "100%",
+              height: "60vh",
+              border: "none",
+            }}
           />
         );
       case "png":
@@ -386,20 +398,36 @@ const ChatContent = ({ chat, fetchChats }) => {
         return (
           <img
             src={url}
-            style={{ maxWidth: "100%", maxHeight: "80vh" }}
             alt={name}
+            style={{
+              maxWidth: "100%",
+              maxHeight: "60vh",
+              objectFit: "contain",
+              display: "block",
+              margin: "0 auto",
+            }}
           />
         );
       case "doc":
       case "docx":
         return (
           <div
-            style={{ width: "100%", height: "80vh", overflow: "auto" }}
+            className="doc-preview-container"
+            style={{
+              width: "100%",
+              maxHeight: "60vh",
+              overflowY: "auto",
+              padding: "15px",
+              background: "#fff",
+              border: "1px solid #e8e8e8",
+              boxSizing: "border-box",
+              direction: isRTL ? "rtl" : "ltr", // Handle RTL for Arabic documents
+            }}
             dangerouslySetInnerHTML={{ __html: url }}
           />
         );
       default:
-        return <div>Unsupported file type</div>;
+        return <div>Unsupported file type: {type}</div>;
     }
   };
 
@@ -766,11 +794,25 @@ const ChatContent = ({ chat, fetchChats }) => {
       </div>
 
       <OCRProcessingModal visible={docLoading} />
+      <DocumentLoadingModal visible={previewLoading} />
       <Modal
         title={previewData.name}
         open={previewVisible}
         onCancel={handleModalClose}
         width="80%"
+        style={{
+          top: 20,
+          maxWidth: "1000px",
+          zIndex: 1000,
+          position: "fixed", // Ensure modal doesn’t affect parent layout
+        }}
+        bodyStyle={{
+          padding: "15px",
+          maxHeight: "calc(100vh - 200px)",
+          overflowY: "auto",
+          background: "#fff",
+        }}
+        wrapClassName="preview-modal" // Add a custom class for styling
         footer={null}
       >
         {renderPreviewContent()}

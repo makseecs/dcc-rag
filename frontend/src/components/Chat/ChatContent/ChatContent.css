@@ -2,32 +2,42 @@
   display: flex;
   height: calc(100vh - 200px);
   position: relative;
+  width: 100%; /* Ensure it takes full width */
 }
+
 .chatContainer {
   display: flex;
   flex-direction: column;
   gap: 10px;
   justify-content: space-between;
-  min-width: 70%;
+  width: 70%; /* Use width instead of min/max for consistency */
+  flex: 0 0 70%; /* Prevent flex resizing */
 }
+
 .chatWindow {
-  max-height: calc(-100px + 100vh);
+  max-height: calc(100vh - 280px);
   min-height: calc(100% - 75px);
   overflow-y: auto;
   margin-bottom: 20px;
 }
+
 .ant-list .ant-list-header {
   padding: 0;
 }
+
 .documentContainer {
   width: 30%;
+  flex: 0 0 30%; /* Prevent flex resizing */
   margin-left: 20px;
   background: white;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   border-radius: 0 0 10px 10px;
+  position: relative;
+  transition: all 0.3s ease;
 }
+
 .documentTitle {
   font-weight: 700;
   color: #353535;
@@ -35,35 +45,33 @@
   background: #001529;
   padding: 10px 0;
   color: white;
-
 }
+
 .chatHeaderContainer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  max-width: 70%;
+  width: 70%; /* Match chatContainer width */
 }
+
 .clearChatHistoryButton {
   margin-bottom: 20px;
   color: #ff6d6d;
 }
+
 .input-container {
-    position: relative;
-    width: 100%;
+  position: relative;
+  width: 100%;
 }
+
 .select-box {
-    position: absolute;
-    right: 10px;
-    top: 5px;
+  position: absolute;
+  right: 10px;
+  top: 5px;
 }
 
 .ant-select-dropdown {
-    min-width: 150px;
-}
-/* Add these styles to your existing CSS file */
-.documentContainer {
-  position: relative;
-  transition: all 0.3s ease;
+  min-width: 150px;
 }
 
 .documentContainer.drag-over {
@@ -85,4 +93,25 @@
   z-index: 10;
   font-weight: 500;
   color: #1890ff;
+}
+
+/* Modal-specific styles */
+.preview-modal .ant-modal {
+  top: 20px;
+}
+
+.preview-modal .ant-modal-content {
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.doc-preview-container {
+  font-size: 14px;
+  line-height: 1.6;
+  word-wrap: break-word;
+}
+
+/* Prevent layout shift when modal opens */
+body.modal-open {
+  overflow: hidden; /* Disable body scroll when modal is open */
 }

@@ -28,3 +28,5 @@ mammoth
 faiss-cpu==1.10.0
 aiofiles==24.1.0
 nltk==3.9.1 
+opencv-python==4.11.0.86
+openpyxl==3.1.5

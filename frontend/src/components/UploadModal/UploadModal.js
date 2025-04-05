@@ -49,6 +49,21 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
     { value: "banner", label: "Banner" },
   ];
 
+  // Supported MIME types and extensions
+  const supportedTypes = {
+    "application/pdf": ".pdf",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/tiff": ".tiff",
+    "image/bmp": ".bmp",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/csv": ".csv",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+  };
+
   // Sync selectedFile prop with internal state
   useEffect(() => {
     setFile(selectedFile || null);
@@ -69,16 +84,16 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
     e.preventDefault();
     setIsDragging(false);
     const droppedFile = e.dataTransfer.files[0];
-    if (droppedFile && droppedFile.type === "application/pdf") {
+    if (droppedFile && supportedTypes[droppedFile.type]) {
       setFile(droppedFile);
     } else {
-      message.error("Please upload a valid PDF file");
+      message.error("Please upload a valid file (PDF, image, DOC, DOCX, CSV, XLSX)");
     }
   }, []);
 
   const handleUpload = useCallback((uploadedFile) => {
-    if (uploadedFile.type !== "application/pdf") {
-      message.error("Only PDF files are supported");
+    if (!supportedTypes[uploadedFile.type]) {
+      message.error("Only PDF, image, DOC, DOCX, CSV, and XLSX files are supported");
       return false;
     }
     setFile(uploadedFile);
@@ -87,7 +102,7 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
 
   const handleSubmit = useCallback(async () => {
     if (!file) {
-      message.warning("Please select a PDF file to upload");
+      message.warning("Please select a file to upload");
       return;
     }
     try {
@@ -147,12 +162,12 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
           <Space direction="vertical" size={8}>
             <UploadOutlined style={{ fontSize: "24px", color: "#8c8c8c" }} />
             <Text type="secondary">
-              Drag and drop a PDF here or click to select
+              Drag and drop a file here or click to select (PDF, image, DOC, DOCX, CSV, XLSX)
             </Text>
           </Space>
         )}
         <Upload
-          accept="application/pdf"
+          accept=".pdf,.png,.jpg,.jpeg,.tiff,.bmp,.doc,.docx,.csv,.xls,.xlsx"
           beforeUpload={handleUpload}
           showUploadList={false}
           style={{ display: "none" }} // Hidden but triggered by DropZone click

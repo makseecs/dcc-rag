@@ -345,14 +345,23 @@ async def process_file(file_name: str, file_content: bytes, file_type: str) -> s
         temp_file.write(file_content)
         temp_file_path = temp_file.name
     try:
-        if file_name.lower().endswith((".png", ".jpg", ".jpeg")):
-            extracted_text = await processor.process_image(file_name, file_content)
-        elif file_name.endswith(".pdf"):
+        extension = os.path.splitext(file_name.lower())[1]
+        if extension in [".png", ".jpg", ".jpeg", ".tiff", ".bmp"]:
+            extracted_text = await processor.process_image(file_name, file_content, file_type)
+        elif extension == ".pdf":
             extracted_text = await processor.process_pdf(file_name, file_content, file_type)
-        elif file_name.endswith(".txt"):
+        elif extension == ".txt":
             extracted_text = processor.process_txt(file_content)
+        elif extension == ".docx":
+            extracted_text = processor.process_docx(file_content)
+        elif extension == ".doc":
+            extracted_text = processor.process_doc(file_content)
+        elif extension == ".csv":
+            extracted_text = processor.process_csv(file_content)
+        elif extension in [".xls", ".xlsx"]:
+            extracted_text = processor.process_xlsx(file_content)
         else:
-            raise ValueError("Unsupported file format. Only PDF, TXT, PNG, JPG, and JPEG files are allowed.")
+            raise ValueError("Unsupported file format. Only PDF, TXT, PNG, JPG, JPEG, TIFF, BMP, DOC, DOCX, CSV, XLS, and XLSX files are allowed.")
         temp_file_path = processor.save_to_temp_file(extracted_text, suffix=".md")
         return extracted_text
     finally:

@@ -91,7 +91,8 @@ export const OCRProcessingModal = ({ visible, onCancel }) => {
       footer={null}
       closable={false}
       maskStyle={{
-        background: 'rgba(0, 0, 0, 0.4)',
+        background: 'transparent',
+        backdropFilter: 'blur(8px)',
       }}
       width={400}
       centered

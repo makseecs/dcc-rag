@@ -3,6 +3,7 @@
 
 from typing import List
 from app.core.config import settings
+from app.core.services.document_processor import DocumentProcessor
 from pydantic import BaseModel
 
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status, Header, Form, Query
@@ -161,34 +162,34 @@ async def preview_document_endpoint(
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
     
+    processor = DocumentProcessor()
     try:
         file_path = await preview_document(user_id, kb_id)
         file_extension = Path(file_path).suffix.lower()
+        print(f"File path: {file_path}")
 
         if file_extension in ['.doc', '.docx']:
-            with open(file_path, 'rb') as docx_file:
-                result = convert_to_html(docx_file)
-                html_content = result.value
-                # Add some basic styling to the HTML
-                styled_html = f"""
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <style>
-                        body {{ 
-                            font-family: Arial, sans-serif;
-                            line-height: 1.6;
-                            margin: 20px;
-                            margin: 0 auto;
-                        }}
-                    </style>
-                </head>
-                <body>
-                    {html_content}
-                </body>
-                </html>
-                """
-                return HTMLResponse(content=styled_html)
+            html_content = await processor.convert_to_html(file_path)  # Add 'await' here
+            styled_html = f"""
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <style>
+                    body {{ 
+                        font-family: Arial, sans-serif;
+                        line-height: 1.6;
+                        margin: 20px;
+                        max-width: 800px;
+                        margin: 0 auto;
+                    }}
+                </style>
+            </head>
+            <body>
+                {html_content}
+            </body>
+            </html>
+            """
+            return HTMLResponse(content=styled_html)
         
         return FileResponse(file_path)
     except ValueError as e:

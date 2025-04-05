@@ -348,7 +348,7 @@ async def process_file(file_name: str, file_content: bytes, file_type: str) -> s
         if file_name.lower().endswith((".png", ".jpg", ".jpeg")):
             extracted_text = await processor.process_image(file_name, file_content)
         elif file_name.endswith(".pdf"):
-            extracted_text = await processor.process_pdf(file_content, file_type)
+            extracted_text = await processor.process_pdf(file_name, file_content, file_type)
         elif file_name.endswith(".txt"):
             extracted_text = processor.process_txt(file_content)
         else:

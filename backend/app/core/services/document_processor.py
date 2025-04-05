@@ -16,7 +16,7 @@ from camel_tools.utils.normalize import normalize_unicode
 
 class DocumentProcessor:
     def __init__(self):
-        self.ocr_server_url = settings.OCR_URL or "http://192.168.1.158:3535"
+        self.ocr_server_url = settings.OCR_URL or "http://192.168.1.111:3535"
         # Configuration for different document types
         self.ocr_configs = {
             "default": {"lang": "eng", "config": "--psm 6"},
@@ -68,7 +68,7 @@ class DocumentProcessor:
             extracted_text.append(text.strip())
 
         return "\n".join(extracted_text)
-    async def process_pdf(self, file_content: bytes, doc_type: str = "default") -> str:
+    async def process_pdf(self, file_name: str, file_content: bytes, doc_type: str = "default") -> str:
         """
         Process a PDF file based on document type. Handles both text-based and image-based PDFs.
         
@@ -90,34 +90,64 @@ class DocumentProcessor:
             documents = loader.load()
             combined_text = "\n".join([doc.page_content for doc in documents]).strip()
 
-            # Detect if text was extracted successfully or if it's an image-based PDF
-            if not combined_text or len(combined_text) < 10:  # Threshold for minimal text
-                # Convert PDF to images and perform OCR
-                images = pdf2image.convert_from_path(temp_file_path)
-                extracted_text = await self.process_images(images, doc_type)
-            else:
-                extracted_text = combined_text
+            # Check if extracted text is empty or contains only whitespace
+            if not combined_text:
+                # Perform OCR since no text was found
+                base64_content = base64.b64encode(file_content).decode("utf-8")
+                payload = {"filename": file_name, "file": base64_content}
 
-            # Detect language
-            detected_language = detect(extracted_text)
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        f"{self.ocr_server_url}/convert_and_extract",
+                        json=payload,
+                        headers={"Content-Type": "application/json"}
+                    ) as response:
+                        if response.status != 200:
+                            error_text = await response.text()
+                            raise ValueError(f"OCR extraction failed: {error_text}")
+                        ocr_result = await response.text()
+
+                # Detect language from OCR result
+                detected_language = detect(ocr_result)
+
+                if detected_language == "ar":
+                    # Preprocess Arabic text using camel_tools
+                    processed_text = self.preprocess_arabic_text(ocr_result)
+                    return processed_text
+                else:
+                    return ocr_result.strip()
+
+            # If text was successfully extracted, detect language
+            detected_language = detect(combined_text)
 
             if detected_language == "ar":
-                if not combined_text:  # If it was image-based
-                    # Use Arabic-specific OCR configuration
-                    images = pdf2image.convert_from_path(temp_file_path)
-                    extracted_text = await self.process_images(images, "arabic")
-                # Preprocess Arabic text
-                processed_text = self.preprocess_arabic_text(extracted_text)
+                # Perform OCR for Arabic content
+                base64_content = base64.b64encode(file_content).decode("utf-8")
+                payload = {"filename": file_name, "file": base64_content}
+
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        f"{self.ocr_server_url}/convert_and_extract",
+                        json=payload,
+                        headers={"Content-Type": "application/json"}
+                    ) as response:
+                        if response.status != 200:
+                            error_text = await response.text()
+                            raise ValueError(f"OCR extraction failed: {error_text}")
+                        ocr_result = await response.text()
+
+                # Preprocess Arabic text using camel_tools
+                processed_text = self.preprocess_arabic_text(ocr_result)
                 return processed_text
             else:
-                return extracted_text
+                return combined_text
 
         except Exception as e:
             raise ValueError(f"PDF processing failed: {str(e)}")
         finally:
             if os.path.exists(temp_file_path):
                 os.unlink(temp_file_path)
-
+                
     def process_txt(self, file_content: bytes) -> str:
         """
         Process a plain text file.

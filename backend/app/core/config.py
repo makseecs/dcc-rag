@@ -64,7 +64,7 @@ Provide a summary at the end of your response that is directly related to the qu
     
     LLL_MODELS: list =  ["qwen2.5:7b","llama3.1","deepseek-r1:14b", "ahmgam/acegpt-v2:8b"]
     
-    OCR_URL: str = os.getenv("OCR_URL", "gaztec.ddns.net:3535")
+    OCR_URL: str = os.getenv("OCR_URL", "http://192.168.1.111:3535")
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"

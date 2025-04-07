@@ -1,8 +1,4 @@
-import axios from "axios";
-
-const apiUrl = axios.create({
-  baseURL: process.env.REACT_APP_API_BASE_URL,
-});
+import apiUrl from "./axios";
 
 export const api = {
   getSessions: () => apiUrl.get("/chat/sessions"),
@@ -16,7 +12,7 @@ export const api = {
       { chat_id: chat_id, llm_model: llmModel },
       { headers: { Authorization: `Bearer ${token}` } }
     ),
-  createSession: (name) => apiUrl.post("/chat/sessions", { name }), // Send as JSON body
+  createSession: (name) => apiUrl.post("/chat/sessions", { name }), 
   deleteSession: (sessionId) => apiUrl.delete(`/chat/sessions/${sessionId}`),
   clearHistory: (sessionId) => apiUrl.post(`/chat/sessions/${sessionId}/clear`),
   sendMessage: (sessionId, prompt) => {

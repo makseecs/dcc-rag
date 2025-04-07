@@ -1,8 +1,4 @@
-import axios from "axios";
-
-const apiUrl = axios.create({
-  baseURL: process.env.REACT_APP_API_BASE_URL,
-});
+import apiUrl from "./axios";
 
 export const authApi = {
   login: (email, password) => {

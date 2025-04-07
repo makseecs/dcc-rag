@@ -6,7 +6,7 @@ from app.core.config import settings
 from app.core.services.document_processor import DocumentProcessor
 from pydantic import BaseModel
 
-from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status, Header, Form, Query
+from fastapi import APIRouter, Body, File, UploadFile, HTTPException, status, Header, Form, Query
 from app.core.config import db
 from mammoth import convert_to_html
 import io
@@ -196,3 +196,23 @@ async def preview_document_endpoint(
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+class TextRequest(BaseModel):
+    text: str
+    
+@router.post("/knowledge-bases/camelize-text")
+async def camelize_text_endpoint(
+    request_body: TextRequest = Body(...),  # Expecting JSON body with "text" field
+    # authorization: str = Header(None)      # Authorization header remains the same
+):
+    """
+    Camelize a given text received in the request body.
+    """
+    # Preprocess the Arabic text
+    processor = DocumentProcessor()
+
+    print(f"Received text: {request_body.text}")
+    camelized_text = processor.preprocess_arabic_text(request_body.text)
+    
+    # Return the camelized text
+    return {"camelized_text": camelized_text}

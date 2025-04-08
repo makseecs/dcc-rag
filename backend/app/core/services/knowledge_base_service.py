@@ -1,9 +1,10 @@
 import os
 import tempfile
-import requests
+import torch
 import jwt
 import json
 import aiofiles
+from app.core.services.embedding_handler import EmbeddingHandler
 import faiss
 import nltk
 from camel_tools.tokenizers.word import simple_word_tokenize
@@ -17,7 +18,6 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 import numpy as np
 from pymongo import MongoClient
-from sentence_transformers import SentenceTransformer
 from bson import ObjectId
 
 from app.core.models import KnowledgeBase
@@ -38,112 +38,68 @@ mongo_client = MongoClient(settings.MONGO_URI)
 mongo_db = mongo_client["knowledge_base"]
 mongo_collection = mongo_db["documents"]
 
-embedding_model = SentenceTransformer("all-MiniLM-L12-v2")
-DIMENSION = embedding_model.get_sentence_embedding_dimension()
+embedding_handler = EmbeddingHandler()
+DIMENSION = embedding_handler.dimension
 
-async def generate_embeddings(texts: List[str]) -> np.ndarray:
-    try:
-        embeddings = embedding_model.encode(
-            texts,
-            batch_size=32,
-            convert_to_numpy=True,
-            show_progress_bar=False,
-            normalize_embeddings=True
-        )
-        return embeddings
-    except Exception as e:
-        logger.error(f"Error generating embeddings: {str(e)}")
-        raise
 
-async def split_document_into_chunks(documents: List[Dict], 
-                                   max_chunk_size: int = 5000,
-                                   min_chunk_size: int = 2000,
-                                   similarity_threshold: float = 0.7,
-                                   embedding_model_name: str = "all-MiniLM-L12-v2") -> List[Dict]:
+async def split_document_into_chunks(documents: List[Dict], embedding_model_name: str = "mixed-arabert-english") -> List[Dict]:
     try:
         chunked_docs = []
         for doc in documents:
             content = doc["content"]
             language = detect(content)
-            sentences = sent_tokenize(content) if language != "ar" else simple_word_tokenize(content)
-
-            if not sentences:
+            logger.debug(f"Detected language: {language}")
+            
+            # Split into paragraphs based on newlines
+            if language == "ar":
+                # For Arabic, split on double newlines or single newlines, filter empty
+                paragraphs = [p.strip() for p in content.split('\n\n') if p.strip()]
+                if not paragraphs:
+                    logger.debug("No paragraphs from double newline split, trying single newline")
+                    paragraphs = [p.strip() for p in content.split('\n') if p.strip()]
+            else:
+                # For English, use similar logic
+                paragraphs = [p.strip() for p in content.split('\n\n') if p.strip()]
+                if not paragraphs:
+                    logger.debug("No paragraphs from double newline split, trying single newline")
+                    paragraphs = [p.strip() for p in content.split('\n') if p.strip()]
+            
+            logger.debug(f"Number of paragraphs: {len(paragraphs)}")
+            
+            if not paragraphs:
+                logger.warning("No paragraphs produced")
                 continue
-
-            current_chunk = []
-            current_length = 0
-            previous_embedding = None
-            sentence_embeddings = await generate_embeddings(sentences)
+            
+            # Generate embeddings for all paragraphs at once
+            paragraph_embeddings = await embedding_handler.generate_embeddings(paragraphs)
             page_number = doc["metadata"].get("page_number", 1)
-
-            for chunk_num, (sentence, embedding) in enumerate(zip(sentences, sentence_embeddings)):
-                sentence_length = len(sentence)
-
-                if (current_length + sentence_length > max_chunk_size and current_length >= min_chunk_size) and current_chunk:
-                    chunked_docs.append({
-                        "content": " ".join(current_chunk),
-                        "metadata": {
-                            **doc["metadata"], 
-                            "chunk_id": len(chunked_docs),
-                            "chunk_number": chunk_num,
-                            "page_number": page_number,
-                            "embedding_model": embedding_model_name,
-                            "timestamp": datetime.utcnow()
-                        }
-                    })
-                    current_chunk = [sentence]
-                    current_length = sentence_length
-                    previous_embedding = embedding
-                    continue
-
-                if previous_embedding is not None:
-                    similarity = np.dot(embedding, previous_embedding)
-                    if similarity < similarity_threshold and current_length >= min_chunk_size and current_chunk:
-                        chunked_docs.append({
-                            "content": " ".join(current_chunk),
-                            "metadata": {
-                                **doc["metadata"],
-                                "chunk_id": len(chunked_docs),
-                                "chunk_number": chunk_num,
-                                "page_number": page_number,
-                                "embedding_model": embedding_model_name,
-                                "timestamp": datetime.utcnow()
-                            }
-                        })
-                        current_chunk = [sentence]
-                        current_length = sentence_length
-                    else:
-                        current_chunk.append(sentence)
-                        current_length += sentence_length
-                else:
-                    current_chunk.append(sentence)
-                    current_length += sentence_length
-                
-                previous_embedding = embedding
-
-            if current_chunk:
+            
+            # Create one chunk per paragraph
+            for chunk_num, (paragraph, embedding) in enumerate(zip(paragraphs, paragraph_embeddings)):
                 chunked_docs.append({
-                    "content": " ".join(current_chunk),
+                    "content": paragraph,
                     "metadata": {
                         **doc["metadata"],
                         "chunk_id": len(chunked_docs),
-                        "chunk_number": len(sentences),  # Use last sentence index
+                        "chunk_number": chunk_num,
                         "page_number": page_number,
                         "embedding_model": embedding_model_name,
                         "timestamp": datetime.utcnow()
                     }
                 })
-
-        logger.info(f"Split {len(documents)} documents into {len(chunked_docs)} chunks")
+        
+        logger.info(f"Split {len(documents)} documents into {len(chunked_docs)} paragraph chunks")
         return chunked_docs
     except Exception as e:
         logger.error(f"Error splitting documents: {str(e)}")
         raise
-
+     
 async def upload_document(user_id: str, file_name: str, file_content: bytes, file_type: str, chat_id: str, embedding_model_name: str) -> Dict:
     try:
         logger.debug(f"Uploading document: {file_name} of type: {file_type} for user: {user_id} and chat: {chat_id}")
         extracted_text = await process_file(file_name, file_content, file_type)
+        extracted_text = " ".join(extracted_text.split()).strip()
+        logger.debug(f"Extracted text length: {len(extracted_text)} characters")
         server_file_path = await save_file_to_server(file_content, file_name, user_id)
         
         document = [{
@@ -169,7 +125,7 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, fil
             created_at=datetime.now(),
             shared_with_chats=[chat_id],
             deactivated=False,
-            embedding_modal=embedding_model_name or "all-MiniLM-L12-v2"
+            embedding_modal=embedding_model_name or "mixed-arabert-english"
         ).dict()
         
         result = await db.knowledge_bases.insert_one(kb_data)
@@ -188,7 +144,7 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, fil
             })
 
         chunk_texts = [chunk["content"] for chunk in chunks]
-        embeddings = await generate_embeddings(chunk_texts)
+        embeddings = await embedding_handler.generate_embeddings(chunk_texts)
 
         embeddings_collection = db["embeddings"]
         embeddings_to_store = [
@@ -216,31 +172,69 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, fil
     except Exception as e:
         logger.error(f"Error processing document: {str(e)}")
         raise
-
+    
 async def _build_faiss_index(embeddings: np.ndarray, doc_ids: List[str], chat_id: str, kb_id: str):
     try:
         embeddings = embeddings.astype('float32')
+        
+        logger.debug(f"CUDA Available: {torch.cuda.is_available()}")
+        if torch.cuda.is_available():
+            logger.debug(f"Device: {torch.cuda.current_device()} - {torch.cuda.get_device_name(0)}")
+            logger.debug(f"Memory Allocated: {torch.cuda.memory_allocated(0) / 1024**3:.2f} GB")
+            logger.debug(f"Memory Reserved: {torch.cuda.memory_reserved(0) / 1024**3:.2f} GB")
+        
+        logger.info("Building FAISS index (testing CPU-only)")
         index = faiss.IndexHNSWFlat(DIMENSION, 32)
+        logger.debug("HNSW index created")
+        
+        logger.debug("Setting HNSW parameters")
         index.hnsw.efConstruction = 200
         index.hnsw.efSearch = 100
+        logger.debug("HNSW parameters set")
         
+        logger.debug(f"Normalizing embeddings, shape: {embeddings.shape}")
         faiss.normalize_L2(embeddings)
-        index.add(embeddings)
+        logger.debug("Embeddings normalized")
         
+        logger.debug("Adding embeddings to index")
+        index.add(embeddings)
+        logger.debug("Embeddings added to index")
+        
+        index_to_save = index
+        total_embeddings = index.ntotal
+        
+        logger.debug(f"FAISS_INDEX_DIR: {FAISS_INDEX_DIR}")
         index_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_hnsw.index")
         mapping_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_id_mapping.json")
+        logger.debug(f"Index path: {index_path}")
+        logger.debug(f"Mapping path: {mapping_path}")
+        logger.debug(f"Directory exists: {os.path.exists(FAISS_INDEX_DIR)}")
+        logger.debug(f"Directory writable: {os.access(FAISS_INDEX_DIR, os.W_OK)}")
         
-        faiss.write_index(index, index_path)
+        if not os.path.exists(FAISS_INDEX_DIR):
+            logger.debug("Creating FAISS_INDEX_DIR")
+            os.makedirs(FAISS_INDEX_DIR, exist_ok=True)
+        if not os.access(FAISS_INDEX_DIR, os.W_OK):
+            logger.error(f"Directory {FAISS_INDEX_DIR} is not writable")
+            raise PermissionError(f"Cannot write to {FAISS_INDEX_DIR}")
+        
+        logger.debug("Writing FAISS index to disk")
+        faiss.write_index(index_to_save, index_path)
+        logger.debug("FAISS index written successfully")
+        
+        logger.debug("Writing ID mapping")
         async with aiofiles.open(mapping_path, 'w') as f:
             await f.write(json.dumps(doc_ids))
-        logger.info(f"FAISS HNSW index built and saved for {chat_id}_{kb_id} with {index.ntotal} embeddings")
+        logger.debug("ID mapping written successfully")
+        
+        logger.info(f"FAISS HNSW index built and saved for {chat_id}_{kb_id} with {total_embeddings} embeddings")
     except Exception as e:
         logger.error(f"Error building FAISS index: {str(e)}")
         raise
-
+       
 async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_k: int = 5, similarity_threshold: float = 0.5) -> List[str]:
     try:
-        query_embedding = await generate_embeddings([prompt])
+        query_embedding = await embedding_handler.generate_embeddings([prompt])
         query_embedding = query_embedding.astype('float32')
         faiss.normalize_L2(query_embedding)
         logger.debug(f"Query embedding generated: {query_embedding.shape}")
@@ -264,11 +258,15 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
                 continue
 
             index = faiss.read_index(index_path)
+            if hasattr(faiss, "StandardGpuResources") and torch.cuda.is_available():
+                gpu_index = faiss.index_cpu_to_gpu(faiss.StandardGpuResources(), 0, index)
+                distances, indices = gpu_index.search(query_embedding, top_k * 3)
+            else:
+                distances, indices = index.search(query_embedding, top_k * 3)
+            
             async with aiofiles.open(mapping_path, 'r') as f:
                 doc_ids = json.loads(await f.read())
             logger.debug(f"Loaded index with {index.ntotal} embeddings, doc_ids: {len(doc_ids)}")
-
-            distances, indices = index.search(query_embedding, top_k * 3)
             logger.debug(f"Search results - distances: {distances[0]}, indices: {indices[0]}")
 
             valid_results = []

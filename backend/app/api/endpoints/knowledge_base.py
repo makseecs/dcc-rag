@@ -6,12 +6,14 @@ from app.core.config import settings
 from app.core.services.document_processor import DocumentProcessor
 from pydantic import BaseModel
 
-from fastapi import APIRouter, Body, File, UploadFile, HTTPException, status, Header, Form, Query
+from fastapi import APIRouter, Body, File, UploadFile, HTTPException, status, Header, Form, Query, Depends
 from app.core.config import db
 from mammoth import convert_to_html
 import io
 from pathlib import Path
+import logging
 
+from bson import ObjectId
 
 from app.core.services.knowledge_base_service import (
     remove_uploaded_document,
@@ -23,7 +25,12 @@ from app.core.services.knowledge_base_service import (
 from app.core.services.auth_service import verify_token
 from fastapi.responses import FileResponse, HTMLResponse
 
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.DEBUG)
+
 router = APIRouter(tags=["Knowledge Base"])
+
+
 class ToggleDeactivateRequest(BaseModel):
     kb_id: str
     deactivate: bool
@@ -32,12 +39,9 @@ class ToggleDeactivateRequest(BaseModel):
 async def upload_document_endpoint(
     file: UploadFile = File(...),
     chat_id: str = Form(...),
-    file_type:str = Form(...),
-    authorization: str = Header(None)
+    file_type: str = Form(...),
+    authorization: str = Header(None),
 ):
-    """
-    Upload a document (PDF, DOC, TXT) to create a knowledge base.
-    """
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
     
@@ -47,7 +51,6 @@ async def upload_document_endpoint(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
     
     try:
-        # Process the uploaded file
         file_content = await file.read()
         kb_data = await upload_document(
             user_id=user_id,
@@ -55,11 +58,13 @@ async def upload_document_endpoint(
             file_content=file_content,
             file_type=file_type,
             chat_id=chat_id,
-            embedding_model_name=settings.EMBEDDING_MODEL 
+            embedding_model_name=settings.EMBEDDING_MODEL, 
         )
         return {"message": "Document uploaded successfully", "kb_id": kb_data["kb_id"]}
     except Exception as e:
+        logger.error(f"Endpoint error: {str(e)}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    
     
 @router.get("/knowledge-bases", response_model=list)
 async def get_user_knowledge_bases_endpoint(authorization: str = Header(None)):
@@ -162,7 +167,16 @@ async def preview_document_endpoint(
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
     
-    processor = DocumentProcessor()
+    kb_collection = db["knowledge_bases"]
+    kb_query = {"_id": ObjectId(kb_id)}
+    kb_doc = await kb_collection.find_one(kb_query)
+    
+    if not kb_doc:
+            logger.error(f"Knowledge base with ID {kb_id} not found for user_id {user_id}")
+            return {"status": "error", "message": "Knowledge base not found or access denied"}
+        
+    processor = DocumentProcessor(chat_id=kb_doc.get("chat_id"),user_id=user_id)
+    
     try:
         file_path = await preview_document(user_id, kb_id)
         file_extension = Path(file_path).suffix.lower()

@@ -260,6 +260,73 @@ async def _build_faiss_index(embeddings: np.ndarray, doc_ids: List[str], chat_id
 
 async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_k: int = 5, similarity_threshold: float = 0.5) -> List[str]:
     try:
+        # Defensive check: Ensure prompt is a meaningful string
+        if not isinstance(prompt, str) or not prompt.strip() or re.match(r'^[0-9a-f]{24}$', prompt):
+            logger.error(f"Invalid prompt received: {prompt}. It looks like an ID, which might indicate an argument mismatch.")
+            raise ValueError("Prompt must be a non-empty string and not an ID-like value.")
+
+        # Check if the prompt is in Arabic
+        is_arabic = bool(re.search(r'[\u0600-\u06FF]', prompt))
+        logger.debug(f"Prompt: '{prompt}', Is Arabic: {is_arabic}")
+
+        if is_arabic:
+            # Step 1: Handle Arabic prompt by searching in chunks_key_values_collection
+            logger.info("Processing Arabic prompt")
+            processor = DocumentProcessor(chat_id=chat_id, user_id=user_id)
+            
+            # a. Break the sentence into words
+            cleaned_prompt = processor.preprocess_arabic_text(prompt)
+            logger.debug(f"Cleaned prompt: '{cleaned_prompt}'")
+            words = cleaned_prompt.split()
+            logger.debug(f"Words extracted from prompt: {words}")
+
+            # b. Find each word in chunks_key_values_collection where key matches the word
+            chunks_key_values_collection = db["chunks_key_values"]
+            word_values = []
+            matched_words = set()  # To track which words were found
+
+            for word in words:
+                # Skip empty words or words that are purely special characters
+                if not word or re.match(r'^[?*+.|(){}\[\]\\^$]+$', word):
+                    logger.debug(f"Skipping invalid word: '{word}'")
+                    continue
+
+                logger.debug(f"Searching for word: '{word}' in chunks_key_values_collection")
+                # Search for the word as a key in the collection
+                chunk = await chunks_key_values_collection.find_one({
+                    "key": {"$regex": word, "$options": "i"},
+                    "status": "processed"
+                })
+
+                if chunk:
+                    logger.debug(f"Found chunk for word '{word}': {chunk['value'][:100]}...")
+                    word_values.append((word, chunk["value"]))
+                    matched_words.add(word)
+                else:
+                    logger.debug(f"No chunk found for word: '{word}'")
+
+            # c. Check if we found any chunks
+            if word_values:
+                # d. Construct a meaningful response
+                logger.info(f"Found values for {len(word_values)} words: {matched_words}")
+                # Start with the user prompt
+                response = f"السؤال: {prompt}\n\n"
+                response += "المعلومات المستردة:\n"
+                
+                # Add the values for each matched word
+                for word, value in word_values:
+                    response += f"- كلمة '{word}': {value}\n"
+                
+                relevant_chunks = [response]
+                logger.debug(f"Constructed response: {response[:500]}...")
+                return relevant_chunks[:top_k * 3]
+
+            else:
+                logger.info("No chunks found in chunks_key_values_collection for Arabic prompt; falling back to embedding-based search")
+
+        # Step 2: If prompt is not Arabic or no chunks were found for Arabic prompt, proceed with the original embedding-based search
+        logger.info("Proceeding with embedding-based search")
+
         # Generate the query embedding for the prompt
         query_embedding = await embedding_handler.generate_embeddings([prompt])
         query_embedding = query_embedding.astype('float32')
@@ -276,7 +343,7 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
         seen_chunks = set()
         embeddings_collection = db["embeddings"]
 
-        # Step 1: Try embedding-based search first
+        # Embedding-based search
         for kb_doc in kb_docs:
             kb_id = str(kb_doc["_id"])
             index_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_hnsw.index")
@@ -370,74 +437,12 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
                     seen_chunks.add(next_chunk["_id"])
                     logger.debug(f"Added next chunk: {next_chunk['_id']}")
 
-        # Step 2: If no relevant chunks were found, fall back to the chunks collection with regex search
-        # if not relevant_chunks:
-        #     logger.info("No relevant chunks found in embeddings collection; falling back to chunks collection with regex search")
-        #     chunks_collection = db["chunks"]
-
-        #     # Use regex-based search for the fallback
-        #     logger.debug("Using regex-based search for content")
-        #     # Escape special characters in the prompt for regex
-        #     escaped_prompt = re.escape(prompt)
-        #     # Split the prompt into words and create a regex pattern to match any of them
-        #     words = prompt.split()
-        #     if len(words) > 1:
-        #         pattern = "|".join(words)
-        #     else:
-        #         pattern = escaped_prompt
-
-        #     matching_chunks = await chunks_collection.find(
-        #         {
-        #             "content": {"$regex": pattern, "$options": "i"},
-        #             "chat_id": chat_id,
-        #             "user_id": user_id,
-        #             "status": "processed"
-        #         }
-        #     ).limit(top_k * 3).to_list(length=None)
-
-        #     if matching_chunks:
-        #         logger.debug(f"Found {len(matching_chunks)} matching chunks in chunks collection")
-        #         # Concatenate the content of the matching chunks
-        #         concatenated_content = "\n".join(chunk["content"] for chunk in matching_chunks)
-        #         relevant_chunks.append(concatenated_content)
-        #         logger.info(f"Concatenated {len(matching_chunks)} chunks from chunks collection")
-        #     else:
-        #         logger.warning("No matching chunks found in chunks collection")
-
-        # logger.info(f"Retrieved {len(relevant_chunks)} relevant chunks with context for query")
+        logger.info(f"Retrieved {len(relevant_chunks)} relevant chunks with context for query")
         return relevant_chunks[:top_k * 3]
+
     except Exception as e:
         logger.error(f"Error retrieving chunks: {str(e)}")
         raise
-     
-# async def process_file(file_name: str, file_content: bytes, file_type: str) -> str:
-#     processor = DocumentProcessor()
-#     with tempfile.NamedTemporaryFile(delete=False, suffix=f".{file_name.split('.')[-1]}") as temp_file:
-#         temp_file.write(file_content)
-#         temp_file_path = temp_file.name
-#     try:
-#         extension = os.path.splitext(file_name.lower())[1]
-#         if extension in [".png", ".jpg", ".jpeg", ".tiff", ".bmp"]:
-#             extracted_text = await processor.process_image(file_name, file_content, file_type)
-#         elif extension == ".pdf":
-#             extracted_text = await processor.process_pdf(file_name, file_content, file_type)
-#         elif extension == ".txt":
-#             extracted_text = processor.process_txt(file_content)
-#         elif extension == ".docx":
-#             extracted_text = processor.process_docx(file_content)
-#         elif extension == ".doc":
-#             extracted_text = processor.process_doc(file_content)
-#         elif extension == ".csv":
-#             extracted_text = processor.process_csv(file_content)
-#         elif extension in [".xls", ".xlsx"]:
-#             extracted_text = processor.process_xlsx(file_content)
-#         else:
-#             raise ValueError("Unsupported file format. Only PDF, TXT, PNG, JPG, JPEG, TIFF, BMP, DOC, DOCX, CSV, XLS, and XLSX files are allowed.")
-#         temp_file_path = processor.save_to_temp_file(extracted_text, suffix=".md")
-#         return extracted_text
-#     finally:
-#         if os.path.exists(temp_file_path):
-#             os.unlink(temp_file_path)
 
 async def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> str:
     upload_dir = os.path.join(settings.BASE_DIR, "uploads", "knowledge-base")

@@ -202,7 +202,7 @@ class DocumentProcessor:
         bracket_pattern = r'\([^()]*?\)'  # Simplified pattern to match any bracketed content
         
         # Find all bracketed sections
-        logger.debug("Finding bracketed sections with pattern: %s", bracket_pattern)
+        logger.debug("Finding bracketed sections with pattern: %s")
         bracket_matches = list(re.finditer(bracket_pattern, text))
         if not bracket_matches:
             logger.debug("No bracketed sections found, falling back to paragraph chunking")
@@ -219,7 +219,7 @@ class DocumentProcessor:
                 
                 # Check if the bracket content is a key (Arabic text only)
                 if re.fullmatch(key_pattern, bracket_content):
-                    logger.debug("Found key at position %d: %s", start, bracket_content)
+                    logger.debug("Found key at position %d: %s", start)
                     
                     # If we have a previous key, the text from the end of the last key to the start of this key is the value
                     if current_key is not None:
@@ -232,7 +232,7 @@ class DocumentProcessor:
                     last_pos = end  # Update the position to the end of the current key
                 
                 else:
-                    logger.debug("Bracket at position %d is not a key: %s", start, bracket_content)
+                    logger.debug("Bracket at position %d is not a key: %s", start)
                     # This bracket is part of the value, so we don't update last_pos
                     continue
             
@@ -257,6 +257,7 @@ class DocumentProcessor:
                 "value": chunk["value"],
                 "chat_id": self.chat_id,
                 "user_id": self.user_id,
+                "clean_word": self.preprocess_arabic_text(chunk["key"]),
                 "word_count": len(chunk["value"].split()),
                 "character_count": len(chunk["value"]),
                 "processed_date": datetime.utcnow().isoformat(),

@@ -102,7 +102,7 @@ class DocumentProcessor:
         """Call external OCR server for Arabic text."""
         base64_content = base64.b64encode(file_content).decode("utf-8")
         payload = {"filename": file_name, "file": base64_content}
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(timeout=None) as session:
             async with session.post(
                 f"{self.ocr_server_url}/convert_and_extract",
                 json=payload,
@@ -285,7 +285,7 @@ class DocumentProcessor:
                 original_text = await self.call_ocr_server(file_name, file_content)
                 text = self.preprocess_arabic_text(original_text.strip())
                 chunks = self.chunk_arabic_by_separator(text)
-                await self.store_chunks(file_name, "pdf", original_text, "ar")
+                await self.store_chunks(file_name, "pdf", chunks, "ar")
                 return text
             
             loader = PyMuPDFLoader(temp_file_path)

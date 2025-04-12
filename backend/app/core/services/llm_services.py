@@ -210,7 +210,6 @@ def rewriter(text:str) -> str:
     rewritten_response = gen2.call_ollama(text)
     return rewritten_response
 
-
 async def call_llm(
     prompt: str,
     chat_id: str,
@@ -243,21 +242,29 @@ async def call_llm(
         return chat, kb_content, user_settings
 
     try:
-        # Fetch data with timeout
+        # Step 1: Retrieve from Database (already implemented)
         chat, kb_content, user_settings = await asyncio.wait_for(fetch_data_with_timeout(), timeout=timeout)
         max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 4000)
 
-        # Prepare context with enhanced metadata
+        # Step 2: Classify Query and Retrieve Relevant Chunks
+        context = ""
+        context_metadata = {}
+        rag_results = None
+
         if doc_id:
+            # Use uploaded document directly if doc_id is provided (aligns with "Use Uploaded Document")
             context = kb_content
             context_metadata = {"source": f"Document ID: {doc_id}"}
-            chat_history = []
         else:
             try:
-                user_settings = await get_user_chat_settings(chat["user_id"])
-                rag_results = await retrieve_relevant_chunks(prompt, chat_id, chat["user_id"], user_settings.get('TOP_K', settings.TOP_K) , user_settings.get('SIMILARITY_THRESHOLD', settings.SIMILARITY_THRESHOLD),  )
+                # Classify query and retrieve from database (RAG retrieval)
+                rag_results = await retrieve_relevant_chunks(
+                    prompt, chat_id, chat["user_id"],
+                    user_settings.get('TOP_K', settings.TOP_K),
+                    user_settings.get('SIMILARITY_THRESHOLD', settings.SIMILARITY_THRESHOLD)
+                )
                 if rag_results:
-                    # Fetch additional metadata for each chunk
+                    # Answer found in database? Yes -> Prepare context
                     embeddings_collection = db["embeddings"]
                     chunk_details = await embeddings_collection.find({
                         "text": {"$in": rag_results},
@@ -265,7 +272,6 @@ async def call_llm(
                         "deactivated": False
                     }).to_list(length=None)
 
-                    # Build context with metadata
                     context_lines = []
                     for chunk in chunk_details:
                         meta = chunk["metadata"]
@@ -284,35 +290,62 @@ async def call_llm(
                         ]
                     }
                 else:
-                    # Fallback: Use a truncated version of kb_content instead of the whole document
-                    logger.warning(f"No relevant chunks found, falling back to truncated knowledge base")
-                    max_context_chars = 5000  # Limit fallback context to ~5000 characters
-                    context = kb_content[:max_context_chars] + ("..." if len(kb_content) > max_context_chars else "")
-                    context_metadata = {"source": "Truncated knowledge base", "warning": "No relevant chunks found"}
+                    # Answer not found in database, proceed to next steps
+                    logger.warning(f"No relevant chunks found, proceeding to internal reasoning")
+                    context = ""
+                    context_metadata = {"source": "No database match", "warning": "No relevant chunks found"}
             except Exception as e:
                 logger.error(f"RAG retrieval failed: {str(e)}")
                 max_context_chars = 5000
                 context = kb_content[:max_context_chars] + ("..." if len(kb_content) > max_context_chars else "")
                 context_metadata = {"source": "Truncated knowledge base", "error": str(e)}
 
-        # Build message history
+        # Step 3: Answer found? If yes, generate answer; if no, proceed to internal reasoning
         messages = []
-        if chat_history:
-            for msg in reversed(chat_history[-20:]):  # Limit to last 20 messages
-                msg = ChatMessage(**msg) if isinstance(msg, dict) else msg
-                messages.insert(0, {"role": msg.role, "content": msg.content})
-                if count_tokens(messages) > max_tokens * 0.8:
-                    break
 
-        # Add user prompt with enriched context
-        messages.append({
-            "role": "user",
-            "content": f"**Context:**\n\n{context}\n\n**Question:**\n\n{prompt}"
-        })
+        if rag_results and context:
+            # Answer found in database, prepare to generate answer
+            messages.append({
+                "role": "user",
+                "content": f"**Context:**\n\n{context}\n\n**Question:**\n\n{prompt}"
+            })
+        else:
+            # Step 4: Internal Reasoning (if no answer found in database)
+            logger.info("Performing internal reasoning")
+            reasoning_prompt = f"Let's reason through the query: {prompt}\nBased on my internal knowledge, I think..."
+            messages.append({
+                "role": "system",
+                "content": reasoning_prompt
+            })
+
+            # Step 5: Search Online (simulated here since I can't search in this instance)
+            logger.info("Simulating online search (not implemented due to constraints)")
+            online_search_result = "No online search performed due to constraints."
+            messages.append({
+                "role": "system",
+                "content": f"Online search results: {online_search_result}"
+            })
+
+            # Step 6: Use Uploaded Document (if no doc_id was provided earlier)
+            if kb_content and not doc_id:
+                max_context_chars = 5000
+                uploaded_doc_content = kb_content[:max_context_chars] + ("..." if len(kb_content) > max_context_chars else "")
+                messages.append({
+                    "role": "system",
+                    "content": f"Using uploaded document content: {uploaded_doc_content}"
+                })
+                context_metadata["uploaded_doc"] = "Used truncated knowledge base"
+
+            # Final user prompt after reasoning, search, and uploaded docs
+            messages.append({
+                "role": "user",
+                "content": f"**Context:**\n\n{context}\n\n**Question:**\n\n{prompt}"
+            })
+
         total_tokens = count_tokens(messages)
         MAX_TOKEN_LIMIT = min(settings.MAX_TOKENS, 4000)
 
-        # Initialize LLM generator
+        # Step 7: Generate Answer
         gen = Generate(system_prompt, chat["llm_model_name"])
         model_name = gen.model_name or settings.MODEL_NAME
 
@@ -338,7 +371,7 @@ async def call_llm(
                     if response.status != 200:
                         raise Exception(f"Ollama API error: {response.status}")
 
-                    buffer = ""  # Buffer to build complete Markdown lines
+                    buffer = ""
                     async for line in response.content:
                         if not line:
                             continue
@@ -348,7 +381,7 @@ async def call_llm(
                         if content:
                             buffer += content
                             lines = buffer.split("\n")
-                            buffer = lines[-1]  # Keep incomplete line in buffer
+                            buffer = lines[-1]
                             
                             for line in lines[:-1]:
                                 formatted_line = format_to_markdown(line.strip())
@@ -377,33 +410,21 @@ async def call_llm(
             if not text:
                 return ""
 
-            # Handle headers
             if re.match(r"^[A-Z][A-Za-z\s]+:$", text):
                 return f"## {text}\n"
-
-            # Handle numbered lists
             if re.match(r"^\d+\.\s", text):
                 return f"{text}\n"
-
-            # Handle bullet points
             if text.startswith(("-", "*")):
                 return f"- {text[1:].strip()}\n"
-
-            # Handle tasks with subpoints
             if re.match(r"^[A-Za-z\s]+Tasks\d+\.\s", text):
                 parts = text.split("Tasks", 1)
                 category = parts[0].strip()
                 tasks = parts[1].strip()
                 return f"## {category} Tasks\n\n{tasks}\n"
-
-            # Handle sentences ending with periods as paragraphs
             if text.endswith("."):
                 return f"{text}\n\n"
 
-            # Preserve existing Markdown
             text = text.replace("**", "**").replace("__", "**").replace("*", "*").replace("_", "_")
-
-            # Default: treat as a paragraph
             return f"{text}\n\n"
 
         # Process messages based on token count
@@ -438,6 +459,10 @@ async def call_llm(
             async for response in stream_ollama_response(messages):
                 yield response
 
+        # Step 8: Learn and Improve
+        logger.info(f"Learning from interaction: prompt={prompt}, context_metadata={context_metadata}")
+        # In a real implementation, save the interaction for future improvement (e.g., retraining)
+
     except asyncio.TimeoutError:
         logger.error(f"LLM call timed out after {timeout} seconds")
         yield {
@@ -456,7 +481,7 @@ async def call_llm(
             "context_metadata": context_metadata if 'context_metadata' in locals() else {},
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
         }
-        
+    
 # Helper function for async iteration (not used here due to stream=False, but kept for consistency)
 def aiter(iterable):
     return AsyncIteratorWrapper(iterable)

@@ -240,7 +240,7 @@ const ChatContent = ({ chat, fetchChats }) => {
     }
   };
 
-  const handleFileUpload = async (file, documentType) => {
+  const handleFileUpload = async (file, documentType, language) => {
     const formData = new FormData();
     formData.append("file", file);
     try {
@@ -250,7 +250,8 @@ const ChatContent = ({ chat, fetchChats }) => {
         token,
         formData,
         chat.chat_id,
-        documentType
+        documentType,
+        language
       );
       if (response.status === 200) {
         message.success("Document uploaded successfully!");

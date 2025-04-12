@@ -40,6 +40,7 @@ async def upload_document_endpoint(
     file: UploadFile = File(...),
     chat_id: str = Form(...),
     file_type: str = Form(...),
+    language: str = Form(...),
     authorization: str = Header(None),
 ):
     if not authorization or not authorization.startswith("Bearer "):
@@ -57,6 +58,7 @@ async def upload_document_endpoint(
             file_name=file.filename,
             file_content=file_content,
             file_type=file_type,
+            language=language,
             chat_id=chat_id,
             embedding_model_name=settings.EMBEDDING_MODEL, 
         )

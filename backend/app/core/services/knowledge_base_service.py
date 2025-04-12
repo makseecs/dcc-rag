@@ -1,22 +1,19 @@
 import os
-import tempfile
+import aiohttp
 import torch
-import asyncio
 import re
 import jwt
 import json
 import aiofiles
 from app.core.services.embedding_handler import EmbeddingHandler
+from app.core.services.trilietrization import ArabicRootExtractor
 import faiss
 import nltk
-from camel_tools.tokenizers.word import simple_word_tokenize
 from langdetect import detect
-from nltk.tokenize import sent_tokenize
 
 from datetime import datetime
 from typing import List, Dict
 
-from motor.motor_asyncio import AsyncIOMotorClient
 
 import numpy as np
 from pymongo import MongoClient
@@ -80,9 +77,10 @@ async def split_document_into_chunks(documents: List[Dict], embedding_model_name
 
                 # Log the number of chunks and a preview of each chunk
                 logger.debug(f"Number of chunks after splitting: {len(chunks)}")
-                for i, chunk in enumerate(chunks, 1):
-                    # preview = chunk[:100] + "..." if len(chunk) > 100 else chunk
-                    logger.debug(f"Chunk {i} preview")
+                if len(chunks) <= 1 :
+                    chunks = [para.strip() for para in re.split(r'\n\s*\n|[\u061f\u060c]\s*\n', content) if para.strip()]
+                logger.debug(f"Number of chunks after Arabic split: {len(chunks)}")
+                
             else:
                 # For non-Arabic languages, fall back to the original paragraph-based splitting
                 paragraphs = re.split(r'\n\s*\n|[.!?]\s*\n', content)
@@ -120,11 +118,11 @@ async def split_document_into_chunks(documents: List[Dict], embedding_model_name
         logger.error(f"Error splitting documents: {str(e)}")
         raise
 
-async def upload_document(user_id: str, file_name: str, file_content: bytes, file_type: str, chat_id: str, embedding_model_name: str) -> Dict:
+async def upload_document(user_id: str, file_name: str, file_content: bytes, file_type: str, language: str, chat_id: str, embedding_model_name: str) -> Dict:
     try:
         processor = DocumentProcessor(chat_id=chat_id, user_id=user_id)
         logger.debug(f"Uploading document: {file_name} of type: {file_type} for user: {user_id} and chat: {chat_id}")
-        extracted_text = await processor.process_file(file_name, file_content)
+        extracted_text = await processor.process_file(file_name, file_content, language)
         # extracted_text = " ".join(extracted_text.split()).strip()
         logger.debug(f"Extracted text length: {len(extracted_text)} characters")
         server_file_path = await save_file_to_server(file_content, file_name, user_id)
@@ -270,10 +268,67 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
         logger.debug(f"Prompt: '{prompt}', Is Arabic: {is_arabic}")
 
         if is_arabic:
-            # Step 1: Handle Arabic prompt by searching in chunks_key_values_collection
+            # Step 1: Handle Arabic prompt
             logger.info("Processing Arabic prompt")
             processor = DocumentProcessor(chat_id=chat_id, user_id=user_id)
             
+            # Step 2: Find keys in the chunks_key_values_collection
+            root_extractor = ArabicRootExtractor() 
+            
+            triliterization_words = await root_extractor.perform_triliterization(prompt)
+            
+            logger.debug(f"Triliterization words: {len(triliterization_words)}")
+            
+            # Check if triliterization_words has items
+            if triliterization_words:
+                logger.info("Processing triliterization_words with LLM")
+                llm_response_key_value = []
+                
+                # Loop through triliterization_words (assuming it's an array of {key: str, value: str})
+                for word_item in triliterization_words:
+                    key = word_item.get('key', '')
+                    value = word_item.get('value', '')
+                    word_count = word_item.get('word_count', 0)
+                    
+                    if not key or not value or word_count <= 100:
+                        logger.debug(f"Skipping invalid triliterization item: {word_item}")
+                        continue
+                    
+                    # Create prompt for LLM
+                    llm_prompt = (
+                        f"This is a detailed explanation of the word '{key}'. "
+                        f"Extract its meaning from the following text: '{value}'. "
+                        f"Remove unnecessary information and provide a concise meaning. It should not increase 100 arabic words"
+                    )
+                    logger.debug(f"Created LLM prompt for word '{key}': {llm_prompt[:100]}...")
+                    
+                    # Placeholder LLM call
+                    llm_response = await call_llm(llm_prompt)
+                    
+                    # Store the response in llm_response_key_value
+                    llm_response_key_value.append({
+                        'key': key,
+                        'value': llm_response
+                    })
+                    logger.debug(f"Added LLM response for word '{key}': {llm_response[:100]}...")
+                
+                # Construct response using llm_response_key_value
+                if llm_response_key_value:
+                    logger.info(f"Constructing response from {len(llm_response_key_value)} LLM responses")
+                    response = f"السؤال: {prompt}\n\n"
+                    response += "المعلومات المستردة:\n"
+                    
+                    for item in llm_response_key_value:
+                        response += f"- كلمة '{item['key']}': {item['value']}\n"
+                    
+                    relevant_chunks = [response]
+                    logger.debug(f"Constructed response: {response}...")
+                    return relevant_chunks
+                
+                else:
+                    logger.info("No valid LLM responses; falling back to embedding-based search")
+            
+            # Continue with the original word-based search if triliterization_words is empty
             # a. Break the sentence into words
             cleaned_prompt = processor.preprocess_arabic_text(prompt)
             logger.debug(f"Cleaned prompt: '{cleaned_prompt}'")
@@ -286,15 +341,17 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
             matched_words = set()  # To track which words were found
 
             for word in words:
-                # Skip empty words or words that are purely special characters
-                if not word or re.match(r'^[?*+.|(){}\[\]\\^$]+$', word):
-                    logger.debug(f"Skipping invalid word: '{word}'")
+                # Skip empty words or words that are purely special characters or problematic tokens
+                if not word or re.match(r'^[?*+.|(){}\[\]\\^$<>]+$', word) or re.search(r'[\(\[\{]\d*$', word):
+                    logger.debug(f"Skipping invalid or problematic word: '{word}'")
                     continue
 
                 logger.debug(f"Searching for word: '{word}' in chunks_key_values_collection")
+                # Escape special regex characters in the word
+                escaped_word = re.escape(word)
                 # Search for the word as a key in the collection
                 chunk = await chunks_key_values_collection.find_one({
-                    "key": {"$regex": word, "$options": "i"},
+                    "key": {"$regex": f"^{escaped_word}$", "$options": "i"},
                     "status": "processed"
                 })
 
@@ -324,7 +381,7 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
             else:
                 logger.info("No chunks found in chunks_key_values_collection for Arabic prompt; falling back to embedding-based search")
 
-        # Step 2: If prompt is not Arabic or no chunks were found for Arabic prompt, proceed with the original embedding-based search
+        # Step 3: If prompt is not Arabic or no chunks were found for Arabic prompt, proceed with the original embedding-based search
         logger.info("Proceeding with embedding-based search")
 
         # Generate the query embedding for the prompt
@@ -444,6 +501,60 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
         logger.error(f"Error retrieving chunks: {str(e)}")
         raise
 
+# Placeholder LLM call method (to be replaced with actual implementation)
+async def call_llm(prompt: str, model_name: str = settings.MODEL_NAME, max_tokens: int = 4096, temperature: float = 0.7, timeout: int = 60) -> str:
+    """
+    Call the Ollama API with a non-streaming request to get a complete response.
+    
+    Args:
+        prompt: The input prompt for the LLM.
+        model_name: The name of the model to use.
+        max_tokens: Maximum context tokens for the model.
+        temperature: Sampling temperature for the model.
+        timeout: Timeout for the HTTP request in seconds.
+    
+    Returns:
+        The formatted response from the LLM as a string.
+    """
+    try:
+        # Construct the message payload
+        payload = {
+            "model": model_name,
+            "stream": False,
+            "messages": [
+                {"role": "user", "content": prompt}
+            ],
+            "options": {
+                "num_ctx": max_tokens,
+                "temperature": temperature,
+                "num_predict": 500
+            }
+        }
+        
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f"{settings.OLLAMA_URL}/api/chat",
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=timeout)
+            ) as response:
+                if response.status != 200:
+                    logger.error(f"Ollama API error: {response.status}")
+                    raise Exception(f"Ollama API error: {response.status}")
+                
+                # Parse the response
+                data = await response.json()
+                content = data.get("message", {}).get("content", "")
+                
+                if not content:
+                    logger.warning("No content received from Ollama API")
+                    return ""
+                
+                return content.strip()
+                
+    except Exception as e:
+        logger.error(f"Error calling LLM: {str(e)}")
+        raise
+   
 async def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> str:
     upload_dir = os.path.join(settings.BASE_DIR, "uploads", "knowledge-base")
     os.makedirs(upload_dir, exist_ok=True)

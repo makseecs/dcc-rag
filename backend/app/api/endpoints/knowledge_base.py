@@ -6,18 +6,25 @@ from app.core.config import settings
 from app.core.services.document_processor import DocumentProcessor
 from pydantic import BaseModel
 
-from fastapi import APIRouter, Body, File, UploadFile, HTTPException, status, Header, Form, Query, Depends
+from fastapi import APIRouter, Body, File, UploadFile, HTTPException, status, Header, Form, Query, BackgroundTasks
 from app.core.config import db
 from mammoth import convert_to_html
 import io
 from pathlib import Path
 import logging
+import tempfile
+import json
+import aiofiles
+import os
 
 from bson import ObjectId
 
 from app.core.services.knowledge_base_service import (
+    cleanup_temp_dir,
     insert_quran_verses,
+    process_quran_array,
     remove_uploaded_document,
+    search_quran_verses,
     upload_document,
     get_user_knowledge_bases,
     toggle_knowledge_base,
@@ -228,9 +235,100 @@ async def extract_ayats_from_surah(
     Extract ayats from a given Surah text received in the request body.
     """
     return await insert_quran_verses(request_body)
-class TextRequest(BaseModel):
+
+class QuranVerseRequestBody(BaseModel):
     text: str
     
+@router.post("/knowledge-bases/search-ayat", response_model=dict)
+async def search_ayat_endpoint(
+    request_body: QuranVerseRequestBody = Body(...),  # Expecting JSON body
+):
+    """
+    Search for ayats based on a given query.
+    """
+    try:
+        results = await search_quran_verses(request_body.text)
+        if not results:
+            return {"message": "No results found."}
+        return {"results": results}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+class TextRequest(BaseModel):
+    text: str
+@router.post("/quran/search")
+async def quran_search_endpoint(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    model_name: str = "llama3.1",
+    top_k: int = 5,
+):
+    """
+    Endpoint to upload a Quran verse JSON file, process it with search_quran_verses, and return the results as a JSON file.
+    
+    Args:
+        background_tasks (BackgroundTasks): FastAPI background tasks for cleanup.
+        file (UploadFile): Uploaded JSON file containing the Quran verse array.
+        model_name (str): Model name for embeddings (default: "llama3.1").
+        top_k (int): Number of top results to retrieve from search_quran_verses.
+        db (AsyncIOMotorDatabase): MongoDB database instance.
+    
+    Returns:
+        FileResponse: The generated search results JSON file.
+    """
+    # Validate file type
+    if not file.filename.endswith('.json'):
+        raise HTTPException(status_code=400, detail="File must be a JSON file")
+    
+    # Create a temporary directory
+    temp_dir = tempfile.mkdtemp()
+    input_path = os.path.join(temp_dir, "input.json")
+    output_path = os.path.join(temp_dir, "search_results.json")
+    
+    try:
+        # Save uploaded file to temporary input file
+        async with aiofiles.open(input_path, 'wb') as f:
+            content = await file.read()
+            await f.write(content)
+        
+        # Validate JSON content
+        async with aiofiles.open(input_path, 'r', encoding='utf-8') as f:
+            try:
+                json.loads(await f.read())
+            except json.JSONDecodeError:
+                raise HTTPException(status_code=400, detail="Invalid JSON file")
+        
+        # Process the Quran array
+        await process_quran_array(
+            input_file=input_path,
+            output_file=output_path,
+            model_name=model_name,
+            top_k=top_k
+        )
+        
+        # Verify output file exists
+        if not os.path.exists(output_path):
+            logger.error(f"Output file {output_path} does not exist after processing")
+            raise HTTPException(status_code=500, detail="Failed to generate output file")
+        
+        logger.debug(f"Output file {output_path} exists, size: {os.path.getsize(output_path)} bytes")
+        
+        # Schedule cleanup as a background task
+        background_tasks.add_task(cleanup_temp_dir, temp_dir)
+        
+        # Return the output file as a downloadable response
+        return FileResponse(
+            path=output_path,
+            filename="search_results.json",
+            media_type="application/json",
+            headers={"Content-Disposition": "attachment; filename=search_results.json"}
+        )
+    
+    except Exception as e:
+        logger.error(f"Error processing request: {str(e)}")
+        # Clean up immediately on error
+        cleanup_temp_dir(temp_dir)
+        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+                   
 @router.post("/knowledge-bases/camelize-text")
 async def camelize_text_endpoint(
     request_body: TextRequest = Body(...),  # Expecting JSON body with "text" field

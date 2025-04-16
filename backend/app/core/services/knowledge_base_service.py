@@ -256,7 +256,7 @@ async def _build_faiss_index(embeddings: np.ndarray, doc_ids: List[str], chat_id
         logger.error(f"Error building FAISS index: {str(e)}")
         raise
 
-async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_k: int = 5, similarity_threshold: float = 0.5) -> List[str]:
+async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, model_name: str, top_k: int = 5, similarity_threshold: float = 0.5) -> List[str]:
     try:
         # Defensive check: Ensure prompt is a meaningful string
         if not isinstance(prompt, str) or not prompt.strip() or re.match(r'^[0-9a-f]{24}$', prompt):
@@ -303,7 +303,7 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, top_
                     logger.debug(f"Created LLM prompt for word '{key}': {llm_prompt[:100]}...")
                     
                     # Placeholder LLM call
-                    llm_response = await call_llm(llm_prompt)
+                    llm_response = await call_llm(llm_prompt, model_name=model_name)
                     
                     # Store the response in llm_response_key_value
                     llm_response_key_value.append({
@@ -535,7 +535,7 @@ async def call_llm(prompt: str, model_name: str = settings.MODEL_NAME, max_token
             async with session.post(
                 f"{settings.OLLAMA_URL}/api/chat",
                 json=payload,
-                timeout=aiohttp.ClientTimeout(total=timeout)
+                timeout=aiohttp.ClientTimeout(None)
             ) as response:
                 if response.status != 200:
                     logger.error(f"Ollama API error: {response.status}")
@@ -748,3 +748,79 @@ async def preview_document(user_id: str, kb_id: str) -> str:
         raise ValueError("Document file not found on server")
     
     return file_path
+
+async def insert_quran_verses(
+    body,
+    embedding_model_name: str = "llama3.1"
+) -> Dict:
+     # Step 1: Preprocess the Arabic text
+    transformed = []
+    # Remove leading zeros from index
+    cleaned_index = str(int(body.index.lstrip("0")))
+    for verse_key, verse_text in body.verse.items():
+        # Extract verse number from key (e.g., "verse_1" -> 1)
+        verse_number = int(verse_key.split("_")[1])
+        # Create new verse object
+        verse_obj = {
+            "text": verse_text,
+            "surah_name": body.name,
+            "surah_index": cleaned_index,
+            "verse_number": verse_number,
+        }
+        transformed.append(verse_obj)
+    
+    try:
+        # Step 2: Process the verses and generate embeddings
+        chunked_docs = []
+        processor = DocumentProcessor('', '')
+        for verse in transformed:
+            content = processor.preprocess_arabic_text( verse["text"])
+            metadata = {
+                "surah_name": verse["surah_name"],
+                "surah_index": verse["surah_index"],
+                "verse_number": verse["verse_number"],
+                "original_verse": verse["text"]
+            }
+            chunked_docs.append({
+                "content": content,
+                "metadata": {
+                    **metadata,
+                    "embedding_model": embedding_model_name,
+                    "timestamp": datetime.utcnow()
+                }
+            })
+
+        # Step 4: Generate embeddings for the chunks
+        chunk_texts = [chunk["content"] for chunk in chunked_docs]
+        embeddings = await embedding_handler.generate_embeddings(chunk_texts)
+
+        # Step 5: Store the embeddings in the database
+        embeddings_collection = db[f"quran_embeddings_{embedding_model_name}"]
+        embeddings_to_store = [
+            {
+                "_id": ObjectId(),
+                "text": chunk["content"],
+                "embedding": embedding.tolist(),
+                "deactivated": False,
+                "createdAt": datetime.utcnow(),
+                "metadata": {
+                    **chunk["metadata"],
+                }
+            }
+            for chunk, embedding in zip(chunked_docs, embeddings)
+        ]
+
+        await embeddings_collection.insert_many(embeddings_to_store)
+        await _build_faiss_index(embeddings, [str(doc["_id"]) for doc in embeddings_to_store], body.name, body.index)
+        
+        # Step 6: Insert the Quran verses into the Quran_Verses collection
+        Quran_Verses = db["Quran_Verses"]
+        await Quran_Verses.insert_many(transformed)
+        logger.info(f"Inserted {len(transformed)} Quran verses into the database")
+        
+        # Step 7: Return a success message
+        return { "message": "Quran verses inserted successfully and Embeddings were geenerated" }
+
+    except Exception as e:
+        logger.error(f"Error inserting Quran verses: {str(e)}")
+        raise

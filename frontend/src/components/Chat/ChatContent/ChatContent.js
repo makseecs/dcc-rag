@@ -295,7 +295,7 @@ const ChatContent = ({ chat, fetchChats }) => {
         return "acelogo.png";
       case "deepseek-r1:14b":
         return "deepseek.png";
-      case "qwen2.5:7b":
+      case "qwen2.5:14b":
         return "qwen.png";
       case "llama3.1":
         return "llama.png";

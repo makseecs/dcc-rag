@@ -16,6 +16,7 @@ import logging
 from bson import ObjectId
 
 from app.core.services.knowledge_base_service import (
+    insert_quran_verses,
     remove_uploaded_document,
     upload_document,
     get_user_knowledge_bases,
@@ -213,6 +214,20 @@ async def preview_document_endpoint(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+class QuranSurahRequestBody(BaseModel):
+    index: str
+    name: str
+    verse: dict
+    count: int
+
+@router.post("/knowledge-bases/convert-surah")
+async def extract_ayats_from_surah(
+    request_body: QuranSurahRequestBody = Body(...),  # Expecting JSON body
+):
+    """
+    Extract ayats from a given Surah text received in the request body.
+    """
+    return await insert_quran_verses(request_body)
 class TextRequest(BaseModel):
     text: str
     
@@ -225,7 +240,7 @@ async def camelize_text_endpoint(
     Camelize a given text received in the request body.
     """
     # Preprocess the Arabic text
-    processor = DocumentProcessor()
+    processor = DocumentProcessor('cahtd', 'user_id')
 
     print(f"Received text: {request_body.text}")
     camelized_text = processor.preprocess_arabic_text(request_body.text)

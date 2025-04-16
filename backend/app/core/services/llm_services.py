@@ -1,11 +1,13 @@
 import os
 import asyncio
 import aiohttp
+import aiofiles
 import tempfile
 import uuid
 import re
 import requests
 import logging
+from logging.handlers import RotatingFileHandler
 import json
 import ollama
 import tiktoken
@@ -24,31 +26,47 @@ from app.core.services.knowledge_base_service import retrieve_relevant_chunks
 from app.core.config import settings, db
 from app.core.models import Chat, KnowledgeBase, ChatMessage
 from datetime import datetime
-
 sessions: dict[str, ChatMessage] = {}
 ollama.base_url = settings.OLLAMA_URL
 
 
-# Configure logging
+# Ensure the log directory exists
+LOG_DIR = "logs"
+os.makedirs(LOG_DIR, exist_ok=True)
+LOG_FILE = os.path.join(LOG_DIR, "debug_logs.log")
+
+# Configure a single file handler with immediate flushing
+file_handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+file_handler.setLevel(logging.DEBUG)
+file_handler.setFormatter(
+    logging.Formatter("%(asctime)s - %(levelname)s - %(name)s - %(message)s")
+)
+file_handler.stream.flush()  # Ensure file is ready
+
+# Configure root logger to avoid propagation issues
 logging.basicConfig(
-    level=logging.DEBUG,  # Set the root logger level to DEBUG
-    format="%(asctime)s - %(levelname)s - %(message)s",
+    level=logging.DEBUG,
     handlers=[
-        logging.FileHandler("debug_logs.log"),  # Log to a file named "debug_logs.log"
-        logging.StreamHandler()  # Optionally log to the console
+        file_handler,
+        logging.StreamHandler()  # Console output for diagnostics
     ]
 )
 
-# Create a custom logger for your application
+# Create custom logger
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)  # Explicitly set level
 
-# Suppress logs from third-party libraries
-logging.getLogger("pymongo").setLevel(logging.WARNING)  # Suppress MongoDB logs
-logging.getLogger("urllib3").setLevel(logging.WARNING)  # Suppress HTTP client logs
-logging.getLogger("aiohttp").setLevel(logging.WARNING)  # Suppress aiohttp logs
-logging.getLogger("asyncio").setLevel(logging.WARNING)  # Suppress asyncio logs
+# Test logging immediately
+logger.debug("Logging initialized for module: %s", __name__)
+logger.info("Log file path: %s", os.path.abspath(LOG_FILE))
 
-system_prompt = settings.SYSTEM_PROMPT
+# Suppress third-party logs
+logging.getLogger("pymongo").setLevel(logging.WARNING)
+logging.getLogger("urllib3").setLevel(logging.WARNING)
+logging.getLogger("aiohttp").setLevel(logging.WARNING)
+logging.getLogger("asyncio").setLevel(logging.WARNING)
+
+system_prompt = settings.SYSTEM_PROMPT_ENGLISH
 
 # def get_redis_store() -> Optional[RedisVectorStore]:
 #     try:
@@ -217,12 +235,13 @@ async def call_llm(
     session_id: str = None,
     doc_id: str = None,
     temperature: float = 0.3,
-    timeout: int = 30
+    timeout: int = 30,
+    system_prompt: str = settings.SYSTEM_PROMPT_ENGLISH
 ) -> AsyncGenerator[dict, None]:
     logger.debug(f"Starting optimized call_llm for chat_id: {chat_id}")
 
     async def fetch_data_with_timeout():
-        """Fetch chat data and settings concurrently with timeout"""
+        """Fetch chat data, settings, and history concurrently with timeout"""
         chat_query = {"_id": ObjectId(chat_id)}
         chat = await db.chats.find_one(chat_query)
         if not chat:
@@ -232,6 +251,8 @@ async def call_llm(
         kb_query = {"chat_id": chat_id, "deactivated": False}
         if doc_id:
             kb_query = {"_id": ObjectId(doc_id)}
+       
+        history = chat_history
 
         tasks = [
             db.knowledge_bases.find(kb_query).to_list(None),
@@ -239,11 +260,11 @@ async def call_llm(
         ]
         knowledge_bases, user_settings = await asyncio.gather(*tasks)
         kb_content = "\n".join(kb["content"] for kb in knowledge_bases) if knowledge_bases else ""
-        return chat, kb_content, user_settings
+        return chat, kb_content, user_settings, history
 
     try:
-        # Step 1: Retrieve from Database (already implemented)
-        chat, kb_content, user_settings = await asyncio.wait_for(fetch_data_with_timeout(), timeout=timeout)
+        # Step 1: Retrieve from Database
+        chat, kb_content, user_settings, history = await asyncio.wait_for(fetch_data_with_timeout(), timeout=timeout)
         max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 4000)
 
         # Step 2: Classify Query and Retrieve Relevant Chunks
@@ -252,14 +273,20 @@ async def call_llm(
         rag_results = None
 
         if doc_id:
-            # Use uploaded document directly if doc_id is provided (aligns with "Use Uploaded Document")
+            # Use uploaded document directly if doc_id is provided
             context = kb_content
             context_metadata = {"source": f"Document ID: {doc_id}"}
         else:
             try:
+                # Check if the prompt is in Arabic
+                is_arabic = bool(re.search(r'[\u0600-\u06FF]', prompt))
+                if is_arabic:
+                    system_prompt = "You are an Arabic-speaking assistant. Please respond in Arabic. " + settings.SYSTEM_PROMPT_ARABIC
+                  
                 # Classify query and retrieve from database (RAG retrieval)
                 rag_results = await retrieve_relevant_chunks(
                     prompt, chat_id, chat["user_id"],
+                    chat["llm_model_name"],
                     user_settings.get('TOP_K', settings.TOP_K),
                     user_settings.get('SIMILARITY_THRESHOLD', settings.SIMILARITY_THRESHOLD)
                 )
@@ -280,6 +307,8 @@ async def call_llm(
                             f"{chunk['text']}\n"
                         )
                     context = "\n".join(context_lines)
+                    if len(context) <= 0:
+                        context = "\n".join(rag_results)
                     context_metadata = {
                         "chunks": [
                             {
@@ -300,9 +329,32 @@ async def call_llm(
                 context = kb_content[:max_context_chars] + ("..." if len(kb_content) > max_context_chars else "")
                 context_metadata = {"source": "Truncated knowledge base", "error": str(e)}
 
-        # Step 3: Answer found? If yes, generate answer; if no, proceed to internal reasoning
-        messages = []
+        # Step 3: Construct Messages with System Prompt and Chat History
+        messages = [{"role": "system", "content": system_prompt}]
 
+        # Incorporate chat history
+        if chat_history:
+            logger.info(f"Adding chat history to messages, history_length: {len(chat_history)}")
+            max_tokens = settings.MAX_TOKENS
+            current_tokens = count_tokens([{"role": "system", "content": system_prompt}])
+            temp_messages = []
+
+            # Collect user messages from history in reverse order (most recent first)
+            for entry in reversed(chat_history):
+                if isinstance(entry, dict) and "role" in entry and "content" in entry:
+                    if entry["role"] == "user":
+                        message_tokens = count_tokens([{"role": entry["role"], "content": entry["content"]}])
+                        if current_tokens + message_tokens <= max_tokens:
+                            temp_messages.append({"role": entry["role"], "content": entry["content"]})
+                            current_tokens += message_tokens
+                        else:
+                            logger.debug(f"Truncating history: token limit reached, skipping message: {entry['content'][:50]}...")
+                            break
+
+            # Add messages in chronological order
+            messages.extend(reversed(temp_messages))
+            logger.debug(f"Chat history added: {len(temp_messages)} user messages after truncation")
+        # Add context from RAG or document
         if rag_results and context:
             # Answer found in database, prepare to generate answer
             messages.append({
@@ -318,13 +370,13 @@ async def call_llm(
                 "content": reasoning_prompt
             })
 
-            # Step 5: Search Online (simulated here since I can't search in this instance)
-            logger.info("Simulating online search (not implemented due to constraints)")
-            online_search_result = "No online search performed due to constraints."
-            messages.append({
-                "role": "system",
-                "content": f"Online search results: {online_search_result}"
-            })
+            # # Step 5: Search Online (simulated here since I can't search in this instance)
+            # logger.info("Simulating online search (not implemented due to constraints)")
+            # online_search_result = "No online search performed due to constraints."
+            # messages.append({
+            #     "role": "system",
+            #     "content": f"Online search results: {online_search_result}"
+            # })
 
             # Step 6: Use Uploaded Document (if no doc_id was provided earlier)
             if kb_content and not doc_id:
@@ -343,14 +395,36 @@ async def call_llm(
             })
 
         total_tokens = count_tokens(messages)
-        MAX_TOKEN_LIMIT = min(settings.MAX_TOKENS, 4000)
+        MAX_TOKEN_LIMIT = min(settings.MAX_TOKENS, 120000)
 
         # Step 7: Generate Answer
-        gen = Generate(system_prompt, chat["llm_model_name"])
+        gen = Generate(system_prompt, chat["llm_model_name"])  # Pass system_prompt for consistency
         model_name = gen.model_name or settings.MODEL_NAME
 
         async def stream_ollama_response(message_chunk: List[dict]) -> AsyncGenerator[dict, None]:
             """Stream LLM response with Markdown formatting and enhanced metadata"""
+            # Ensure system prompt is included in each chunk if messages are split
+            if not any(msg["role"] == "system" and msg["content"] == system_prompt for msg in message_chunk):
+                message_chunk.insert(0, {"role": "system", "content": system_prompt})
+
+            # Write the complete message_chunk to a log file before sending to Ollama
+            log_file = "ollama_message_log.jsonl"  # JSON Lines format for appending
+            try:
+                # Log the message_chunk for debugging
+                logger.debug(f"Preparing to write message_chunk to {log_file}: {json.dumps(message_chunk, indent=2, ensure_ascii=False)}")
+                
+                # Use aiofiles for async file writing
+                async with aiofiles.open(log_file, "a", encoding="utf-8") as f:
+                    log_entry = {
+                        "timestamp": datetime.utcnow().isoformat(),
+                        "message_chunk": message_chunk
+                    }
+                    await f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
+                    await f.flush()  # Ensure the write is committed
+                logger.debug(f"Successfully wrote message_chunk to {log_file}")
+            except Exception as e:
+                logger.error(f"Failed to write message_chunk to {log_file}: {str(e)}")
+
             payload = {
                 "model": model_name,
                 "stream": True,
@@ -430,21 +504,21 @@ async def call_llm(
         # Process messages based on token count
         if total_tokens > MAX_TOKEN_LIMIT:
             message_chunks = []
-            current_chunk = []
-            current_tokens = 0
+            current_chunk = [{"role": "system", "content": system_prompt}]  # Start with system prompt
+            current_tokens = count_tokens([{"role": "system", "content": system_prompt}])
 
-            for msg in messages:
+            for msg in messages[1:]:  # Skip the system prompt since it's already added
                 msg_tokens = count_tokens([msg])
                 if msg_tokens > MAX_TOKEN_LIMIT:
                     content = msg["content"]
                     chars_per_chunk = int(MAX_TOKEN_LIMIT * (len(content) / msg_tokens) * 0.9)
                     for i in range(0, len(content), chars_per_chunk):
                         chunk_content = content[i:i + chars_per_chunk]
-                        message_chunks.append([{"role": msg["role"], "content": chunk_content}])
+                        message_chunks.append([{"role": "system", "content": system_prompt}, {"role": msg["role"], "content": chunk_content}])
                 elif current_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
                     message_chunks.append(current_chunk)
-                    current_chunk = [msg]
-                    current_tokens = msg_tokens
+                    current_chunk = [{"role": "system", "content": system_prompt}, msg]
+                    current_tokens = count_tokens([{"role": "system", "content": system_prompt}]) + msg_tokens
                 else:
                     current_chunk.append(msg)
                     current_tokens += msg_tokens
@@ -459,10 +533,7 @@ async def call_llm(
             async for response in stream_ollama_response(messages):
                 yield response
 
-        # Step 8: Learn and Improve
-        logger.info(f"Learning from interaction: prompt={prompt}, context_metadata={context_metadata}")
-        # In a real implementation, save the interaction for future improvement (e.g., retraining)
-
+        
     except asyncio.TimeoutError:
         logger.error(f"LLM call timed out after {timeout} seconds")
         yield {
@@ -480,8 +551,7 @@ async def call_llm(
             "context": context if 'context' in locals() else "",
             "context_metadata": context_metadata if 'context_metadata' in locals() else {},
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
-        }
-    
+        }       
 # Helper function for async iteration (not used here due to stream=False, but kept for consistency)
 def aiter(iterable):
     return AsyncIteratorWrapper(iterable)

@@ -240,7 +240,7 @@ const ChatContent = ({ chat, fetchChats }) => {
     }
   };
 
-  const handleFileUpload = async (file, documentType) => {
+  const handleFileUpload = async (file, documentType, language) => {
     const formData = new FormData();
     formData.append("file", file);
     try {
@@ -250,7 +250,8 @@ const ChatContent = ({ chat, fetchChats }) => {
         token,
         formData,
         chat.chat_id,
-        documentType
+        documentType,
+        language
       );
       if (response.status === 200) {
         message.success("Document uploaded successfully!");
@@ -294,7 +295,7 @@ const ChatContent = ({ chat, fetchChats }) => {
         return "acelogo.png";
       case "deepseek-r1:14b":
         return "deepseek.png";
-      case "qwen2.5:7b":
+      case "qwen2.5:14b":
         return "qwen.png";
       case "llama3.1":
         return "llama.png";

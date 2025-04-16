@@ -1,9 +1,10 @@
 import apiUrl from "./axios";
 
 export const documentApi = {
-  uploadDocument: (token, formData, chat_id, documentType) => {
+  uploadDocument: (token, formData, chat_id, documentType, language) => {
     formData.append("chat_id", chat_id);
     formData.append("file_type", documentType);
+    formData.append("language", language);
     return apiUrl.post("/knowledge_base/knowledge-bases/upload", formData, {
       headers: { Authorization: `Bearer ${token}` },
     });

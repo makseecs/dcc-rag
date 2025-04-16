@@ -6,14 +6,17 @@ from app.core.config import settings
 from app.core.services.document_processor import DocumentProcessor
 from pydantic import BaseModel
 
-from fastapi import APIRouter, Body, File, UploadFile, HTTPException, status, Header, Form, Query
+from fastapi import APIRouter, Body, File, UploadFile, HTTPException, status, Header, Form, Query, Depends
 from app.core.config import db
 from mammoth import convert_to_html
 import io
 from pathlib import Path
+import logging
 
+from bson import ObjectId
 
 from app.core.services.knowledge_base_service import (
+    insert_quran_verses,
     remove_uploaded_document,
     upload_document,
     get_user_knowledge_bases,
@@ -23,7 +26,12 @@ from app.core.services.knowledge_base_service import (
 from app.core.services.auth_service import verify_token
 from fastapi.responses import FileResponse, HTMLResponse
 
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.DEBUG)
+
 router = APIRouter(tags=["Knowledge Base"])
+
+
 class ToggleDeactivateRequest(BaseModel):
     kb_id: str
     deactivate: bool
@@ -32,12 +40,10 @@ class ToggleDeactivateRequest(BaseModel):
 async def upload_document_endpoint(
     file: UploadFile = File(...),
     chat_id: str = Form(...),
-    file_type:str = Form(...),
-    authorization: str = Header(None)
+    file_type: str = Form(...),
+    language: str = Form(...),
+    authorization: str = Header(None),
 ):
-    """
-    Upload a document (PDF, DOC, TXT) to create a knowledge base.
-    """
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or missing Authorization header")
     
@@ -47,19 +53,21 @@ async def upload_document_endpoint(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
     
     try:
-        # Process the uploaded file
         file_content = await file.read()
         kb_data = await upload_document(
             user_id=user_id,
             file_name=file.filename,
             file_content=file_content,
             file_type=file_type,
+            language=language,
             chat_id=chat_id,
-            embedding_model_name=settings.EMBEDDING_MODEL 
+            embedding_model_name=settings.EMBEDDING_MODEL, 
         )
         return {"message": "Document uploaded successfully", "kb_id": kb_data["kb_id"]}
     except Exception as e:
+        logger.error(f"Endpoint error: {str(e)}", exc_info=True)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    
     
 @router.get("/knowledge-bases", response_model=list)
 async def get_user_knowledge_bases_endpoint(authorization: str = Header(None)):
@@ -162,7 +170,16 @@ async def preview_document_endpoint(
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
     
-    processor = DocumentProcessor()
+    kb_collection = db["knowledge_bases"]
+    kb_query = {"_id": ObjectId(kb_id)}
+    kb_doc = await kb_collection.find_one(kb_query)
+    
+    if not kb_doc:
+            logger.error(f"Knowledge base with ID {kb_id} not found for user_id {user_id}")
+            return {"status": "error", "message": "Knowledge base not found or access denied"}
+        
+    processor = DocumentProcessor(chat_id=kb_doc.get("chat_id"),user_id=user_id)
+    
     try:
         file_path = await preview_document(user_id, kb_id)
         file_extension = Path(file_path).suffix.lower()
@@ -197,6 +214,20 @@ async def preview_document_endpoint(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+class QuranSurahRequestBody(BaseModel):
+    index: str
+    name: str
+    verse: dict
+    count: int
+
+@router.post("/knowledge-bases/convert-surah")
+async def extract_ayats_from_surah(
+    request_body: QuranSurahRequestBody = Body(...),  # Expecting JSON body
+):
+    """
+    Extract ayats from a given Surah text received in the request body.
+    """
+    return await insert_quran_verses(request_body)
 class TextRequest(BaseModel):
     text: str
     
@@ -209,7 +240,7 @@ async def camelize_text_endpoint(
     Camelize a given text received in the request body.
     """
     # Preprocess the Arabic text
-    processor = DocumentProcessor()
+    processor = DocumentProcessor('cahtd', 'user_id')
 
     print(f"Received text: {request_body.text}")
     camelized_text = processor.preprocess_arabic_text(request_body.text)

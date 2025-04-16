@@ -31,9 +31,10 @@ const DocumentTypeSection = styled.div`
   margin-top: 24px;
 `;
 
-const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
+const UploadModal = ({ visible, onClose, onUpload, selectedFile, selectedLangauge }) => {
   const [file, setFile] = useState(null);
   const [docType, setDocType] = useState("default");
+  const [language, setLanguage] = useState("english");
   const [isDragging, setIsDragging] = useState(false);
 
   // Document type options
@@ -48,7 +49,16 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
     { value: "pamphlet", label: "Pamphlet" },
     { value: "banner", label: "Banner" },
   ];
-
+  const languages = [
+    { value: "english", label: "English" },
+    { value: "arabic", label: "Arabic" },
+    { value: "french", label: "French" },
+    { value: "german", label: "German" },
+    { value: "spanish", label: "Spanish" },
+    { value: "italian", label: "Italian" },
+    { value: "portuguese", label: "Portuguese" },
+    { value: "chinese", label: "Chinese" },
+    ]
   // Supported MIME types and extensions
   const supportedTypes = {
     "application/pdf": ".pdf",
@@ -64,10 +74,12 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
   };
 
-  // Sync selectedFile prop with internal state
   useEffect(() => {
     setFile(selectedFile || null);
   }, [selectedFile]);
+  useEffect(() => {
+    setLanguage(selectedLangauge || null);
+  }, [selectedLangauge]);
 
   // Memoized handlers for performance
   const handleDragOver = useCallback((e) => {
@@ -97,6 +109,7 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
       return false;
     }
     setFile(uploadedFile);
+    setLanguage(language);
     return false; // Prevent default upload behavior
   }, []);
 
@@ -106,17 +119,18 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
       return;
     }
     try {
-      await onUpload(file, docType);
+      await onUpload(file, docType, language);
       message.success("File uploaded successfully");
       resetModal();
     } catch (error) {
       message.error("Upload failed. Please try again.");
     }
-  }, [file, docType, onUpload]);
+  }, [file, docType, onUpload, language]);
 
   const resetModal = useCallback(() => {
     setFile(null);
     setDocType("default");
+    setLanguage("english");
     setIsDragging(false);
     onClose();
   }, [onClose]);
@@ -176,6 +190,24 @@ const UploadModal = ({ visible, onClose, onUpload, selectedFile }) => {
         </Upload>
       </DropZone>
 
+      <DocumentTypeSection>
+        <Text strong style={{ display: "block", marginBottom: "12px" }}>
+          Document Language
+        </Text>
+        <Radio.Group
+          value={language}
+          onChange={(e) => setLanguage(e.target.value)}
+          style={{ width: "100%" }}
+        >
+          <Space direction="vertical" size={8}>
+            {languages.map(({ value, label }) => (
+              <Radio key={value} value={value}>
+                {label}
+              </Radio>
+            ))}
+          </Space>
+        </Radio.Group>
+      </DocumentTypeSection>
       <DocumentTypeSection>
         <Text strong style={{ display: "block", marginBottom: "12px" }}>
           Document Type

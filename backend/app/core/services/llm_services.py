@@ -247,7 +247,6 @@ async def call_llm(
         if not chat:
             raise ValueError("Chat not found or access denied")
 
-        kb_ids = chat.get("shared_knowledge_bases", [])
         kb_query = {"chat_id": chat_id, "deactivated": False}
         if doc_id:
             kb_query = {"_id": ObjectId(doc_id)}
@@ -259,13 +258,13 @@ async def call_llm(
             get_user_chat_settings(user_id=chat["user_id"])
         ]
         knowledge_bases, user_settings = await asyncio.gather(*tasks)
-        kb_content = "\n".join(kb["content"] for kb in knowledge_bases) if knowledge_bases else ""
-        return chat, kb_content, user_settings, history
+        return chat, knowledge_bases, user_settings, history
 
     try:
         # Step 1: Retrieve from Database
-        chat, kb_content, user_settings, history = await asyncio.wait_for(fetch_data_with_timeout(), timeout=timeout)
+        chat, knowledge_bases, user_settings, history = await asyncio.wait_for(fetch_data_with_timeout(), timeout=timeout)
         max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 4000)
+        max_context_tokens = int(max_tokens * 0.7)  # Reserve 70% of tokens for context
 
         # Step 2: Classify Query and Retrieve Relevant Chunks
         context = ""
@@ -274,8 +273,9 @@ async def call_llm(
 
         if doc_id:
             # Use uploaded document directly if doc_id is provided
+            kb_content = next((kb["content"] for kb in knowledge_bases if str(kb["_id"]) == doc_id), "")
             context = kb_content
-            context_metadata = {"source": f"Document ID: {doc_id}"}
+            context_metadata = {"source": f"Document ID: {doc_id}", "file_name": next((kb["file_name"] for kb in knowledge_bases if str(kb["_id"]) == doc_id), "Unknown")}
         else:
             try:
                 # Check if the prompt is in Arabic
@@ -291,7 +291,7 @@ async def call_llm(
                     user_settings.get('SIMILARITY_THRESHOLD', settings.SIMILARITY_THRESHOLD)
                 )
                 if rag_results:
-                    # Answer found in database? Yes -> Prepare context
+                    # Answer found in database, prepare context
                     embeddings_collection = db["embeddings"]
                     chunk_details = await embeddings_collection.find({
                         "text": {"$in": rag_results},
@@ -300,24 +300,35 @@ async def call_llm(
                     }).to_list(length=None)
 
                     context_lines = []
-                    for chunk in chunk_details:
+                    context_tokens = 0
+                    for chunk in sorted(chunk_details, key=lambda x: x["metadata"]["chunk_number"]):
                         meta = chunk["metadata"]
-                        context_lines.append(
-                            f"**Chunk {meta['chunk_number']} (Page {meta['page_number']}) - Model: {meta['embedding_model']}**\n"
+                        chunk_text = (
+                            f"**Chunk {meta['chunk_number']} (Page {meta['page_number']}, File: {meta['file_name']}) - Model: {meta['embedding_model']}**\n"
                             f"{chunk['text']}\n"
                         )
+                        chunk_tokens = count_tokens([{"role": "user", "content": chunk_text}])
+                        if context_tokens + chunk_tokens <= max_context_tokens:
+                            context_lines.append(chunk_text)
+                            context_tokens += chunk_tokens
+                        else:
+                            logger.debug(f"Truncating context: token limit reached at {context_tokens} tokens")
+                            break
                     context = "\n".join(context_lines)
-                    if len(context) <= 0:
-                        context = "\n".join(rag_results)
+                    if not context:
+                        context = "\n".join(rag_results[:max_context_tokens//100])  # Fallback to raw chunks
                     context_metadata = {
+                        "source": "RAG retrieval",
                         "chunks": [
                             {
                                 "chunk_number": c["metadata"]["chunk_number"],
                                 "page_number": c["metadata"]["page_number"],
+                                "file_name": c["metadata"]["file_name"],
                                 "embedding_model": c["metadata"]["embedding_model"]
                             } for c in chunk_details
                         ]
                     }
+                    logger.debug(f"Context constructed with {len(chunk_details)} chunks, {context_tokens} tokens")
                 else:
                     # Answer not found in database, proceed to next steps
                     logger.warning(f"No relevant chunks found, proceeding to internal reasoning")
@@ -325,9 +336,40 @@ async def call_llm(
                     context_metadata = {"source": "No database match", "warning": "No relevant chunks found"}
             except Exception as e:
                 logger.error(f"RAG retrieval failed: {str(e)}")
-                max_context_chars = 5000
-                context = kb_content[:max_context_chars] + ("..." if len(kb_content) > max_context_chars else "")
-                context_metadata = {"source": "Truncated knowledge base", "error": str(e)}
+                # Fallback to recent chunks from embeddings collection
+                embeddings_collection = db["embeddings"]
+                recent_chunks = await embeddings_collection.find({
+                    "chat_id": chat_id,
+                    "deactivated": False
+                }).sort("createdAt", -1).limit(5).to_list(None)
+                context_lines = []
+                context_tokens = 0
+                for chunk in recent_chunks:
+                    meta = chunk["metadata"]
+                    chunk_text = (
+                        f"**Chunk {meta['chunk_number']} (Page {meta['page_number']}, File: {meta['file_name']}) - Model: {meta['embedding_model']}**\n"
+                        f"{chunk['text']}\n"
+                    )
+                    chunk_tokens = count_tokens([{"role": "user", "content": chunk_text}])
+                    if context_tokens + chunk_tokens <= max_context_tokens:
+                        context_lines.append(chunk_text)
+                        context_tokens += chunk_tokens
+                    else:
+                        break
+                context = "\n".join(context_lines)
+                context_metadata = {
+                    "source": "Recent chunks fallback",
+                    "error": str(e),
+                    "chunks": [
+                        {
+                            "chunk_number": c["metadata"]["chunk_number"],
+                            "page_number": c["metadata"]["page_number"],
+                            "file_name": c["metadata"]["file_name"],
+                            "embedding_model": c["metadata"]["embedding_model"]
+                        } for c in recent_chunks
+                    ]
+                }
+                logger.debug(f"Fallback context constructed with {len(recent_chunks)} recent chunks")
 
         # Step 3: Construct Messages with System Prompt and Chat History
         messages = [{"role": "system", "content": system_prompt}]
@@ -335,34 +377,31 @@ async def call_llm(
         # Incorporate chat history
         if chat_history:
             logger.info(f"Adding chat history to messages, history_length: {len(chat_history)}")
-            max_tokens = settings.MAX_TOKENS
             current_tokens = count_tokens([{"role": "system", "content": system_prompt}])
             temp_messages = []
 
-            # Collect user messages from history in reverse order (most recent first)
             for entry in reversed(chat_history):
                 if isinstance(entry, dict) and "role" in entry and "content" in entry:
                     if entry["role"] == "user":
                         message_tokens = count_tokens([{"role": entry["role"], "content": entry["content"]}])
-                        if current_tokens + message_tokens <= max_tokens:
+                        if current_tokens + message_tokens <= max_tokens * 0.2:  # Reserve 20% for history
                             temp_messages.append({"role": entry["role"], "content": entry["content"]})
                             current_tokens += message_tokens
                         else:
                             logger.debug(f"Truncating history: token limit reached, skipping message: {entry['content'][:50]}...")
                             break
 
-            # Add messages in chronological order
             messages.extend(reversed(temp_messages))
             logger.debug(f"Chat history added: {len(temp_messages)} user messages after truncation")
+
         # Add context from RAG or document
         if rag_results and context:
-            # Answer found in database, prepare to generate answer
             messages.append({
                 "role": "user",
                 "content": f"**Context:**\n\n{context}\n\n**Question:**\n\n{prompt}"
             })
         else:
-            # Step 4: Internal Reasoning (if no answer found in database)
+            # Step 4: Internal Reasoning
             logger.info("Performing internal reasoning")
             reasoning_prompt = f"Let's reason through the query: {prompt}\nBased on my internal knowledge, I think..."
             messages.append({
@@ -370,25 +409,26 @@ async def call_llm(
                 "content": reasoning_prompt
             })
 
-            # # Step 5: Search Online (simulated here since I can't search in this instance)
-            # logger.info("Simulating online search (not implemented due to constraints)")
-            # online_search_result = "No online search performed due to constraints."
-            # messages.append({
-            #     "role": "system",
-            #     "content": f"Online search results: {online_search_result}"
-            # })
+            # Step 5: Use Uploaded Document (if no doc_id was provided)
+            if knowledge_bases and not doc_id:
+                context_lines = []
+                context_tokens = 0
+                for kb in knowledge_bases[:2]:  # Limit to 2 knowledge bases to avoid token overflow
+                    chunk_text = f"**Document: {kb['file_name']}**\n{kb['content'][:1000]}\n"
+                    chunk_tokens = count_tokens([{"role": "system", "content": chunk_text}])
+                    if context_tokens + chunk_tokens <= max_context_tokens:
+                        context_lines.append(chunk_text)
+                        context_tokens += chunk_tokens
+                    else:
+                        break
+                if context_lines:
+                    messages.append({
+                        "role": "system",
+                        "content": f"Using uploaded document content:\n\n{''.join(context_lines)}"
+                    })
+                    context_metadata["uploaded_doc"] = "Used truncated knowledge base content"
 
-            # Step 6: Use Uploaded Document (if no doc_id was provided earlier)
-            if kb_content and not doc_id:
-                max_context_chars = 5000
-                uploaded_doc_content = kb_content[:max_context_chars] + ("..." if len(kb_content) > max_context_chars else "")
-                messages.append({
-                    "role": "system",
-                    "content": f"Using uploaded document content: {uploaded_doc_content}"
-                })
-                context_metadata["uploaded_doc"] = "Used truncated knowledge base"
-
-            # Final user prompt after reasoning, search, and uploaded docs
+            # Final user prompt
             messages.append({
                 "role": "user",
                 "content": f"**Context:**\n\n{context}\n\n**Question:**\n\n{prompt}"
@@ -397,30 +437,24 @@ async def call_llm(
         total_tokens = count_tokens(messages)
         MAX_TOKEN_LIMIT = min(settings.MAX_TOKENS, 120000)
 
-        # Step 7: Generate Answer
-        gen = Generate(system_prompt, chat["llm_model_name"])  # Pass system_prompt for consistency
+        # Step 6: Generate Answer
+        gen = Generate(system_prompt, chat["llm_model_name"])
         model_name = gen.model_name or settings.MODEL_NAME
 
         async def stream_ollama_response(message_chunk: List[dict]) -> AsyncGenerator[dict, None]:
             """Stream LLM response with Markdown formatting and enhanced metadata"""
-            # Ensure system prompt is included in each chunk if messages are split
             if not any(msg["role"] == "system" and msg["content"] == system_prompt for msg in message_chunk):
                 message_chunk.insert(0, {"role": "system", "content": system_prompt})
 
-            # Write the complete message_chunk to a log file before sending to Ollama
-            log_file = "ollama_message_log.jsonl"  # JSON Lines format for appending
+            log_file = "ollama_message_log.jsonl"
             try:
-                # Log the message_chunk for debugging
-                logger.debug(f"Preparing to write message_chunk to {log_file}: {json.dumps(message_chunk, indent=2, ensure_ascii=False)}")
-                
-                # Use aiofiles for async file writing
                 async with aiofiles.open(log_file, "a", encoding="utf-8") as f:
                     log_entry = {
                         "timestamp": datetime.utcnow().isoformat(),
                         "message_chunk": message_chunk
                     }
                     await f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
-                    await f.flush()  # Ensure the write is committed
+                    await f.flush()
                 logger.debug(f"Successfully wrote message_chunk to {log_file}")
             except Exception as e:
                 logger.error(f"Failed to write message_chunk to {log_file}: {str(e)}")
@@ -462,7 +496,7 @@ async def call_llm(
                                 if formatted_line:
                                     yield {
                                         "formatted_response": formatted_line,
-                                        "language": "en",
+                                        "language": "ar" if is_arabic else "en",
                                         "context": context,
                                         "context_metadata": context_metadata,
                                         "total_tokens": total_tokens
@@ -473,7 +507,7 @@ async def call_llm(
                             if formatted_buffer:
                                 yield {
                                     "formatted_response": formatted_buffer,
-                                    "language": "en",
+                                    "language": "ar" if is_arabic else "en",
                                     "context": context,
                                     "context_metadata": context_metadata,
                                     "total_tokens": total_tokens
@@ -504,10 +538,10 @@ async def call_llm(
         # Process messages based on token count
         if total_tokens > MAX_TOKEN_LIMIT:
             message_chunks = []
-            current_chunk = [{"role": "system", "content": system_prompt}]  # Start with system prompt
+            current_chunk = [{"role": "system", "content": system_prompt}]
             current_tokens = count_tokens([{"role": "system", "content": system_prompt}])
 
-            for msg in messages[1:]:  # Skip the system prompt since it's already added
+            for msg in messages[1:]:
                 msg_tokens = count_tokens([msg])
                 if msg_tokens > MAX_TOKEN_LIMIT:
                     content = msg["content"]
@@ -533,7 +567,6 @@ async def call_llm(
             async for response in stream_ollama_response(messages):
                 yield response
 
-        
     except asyncio.TimeoutError:
         logger.error(f"LLM call timed out after {timeout} seconds")
         yield {
@@ -551,8 +584,8 @@ async def call_llm(
             "context": context if 'context' in locals() else "",
             "context_metadata": context_metadata if 'context_metadata' in locals() else {},
             "total_tokens": total_tokens if 'total_tokens' in locals() else 0
-        }       
-# Helper function for async iteration (not used here due to stream=False, but kept for consistency)
+        }
+
 def aiter(iterable):
     return AsyncIteratorWrapper(iterable)
 

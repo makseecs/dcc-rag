@@ -23,7 +23,7 @@ from bson import ObjectId
 from app.core.models import KnowledgeBase
 from app.core.config import db, settings
 from app.core.services.document_processor import DocumentProcessor
-from app.core.services.llm_embeddings import LLMEmbeddingProcessor
+from app.core.services.llm_embeddings import LLMEmbeddingHandler, LLMEmbeddingProcessor
 
 nltk.download('punkt')
 
@@ -39,11 +39,11 @@ mongo_client = MongoClient(settings.MONGO_URI)
 mongo_db = mongo_client["knowledge_base"]
 mongo_collection = mongo_db["documents"]
 
-embedding_handler = EmbeddingHandler()
+embedding_handler = LLMEmbeddingHandler()
 DIMENSION = embedding_handler.dimension
 
 
-async def split_document_into_chunks(documents: List[Dict], embedding_model_name: str = "mixed-arabert-english") -> List[Dict]:
+async def split_document_into_chunks(documents: List[Dict], embedding_model_name: str = settings.MODEL_NAME) -> List[Dict]:
     try:
         chunked_docs = []
         for doc in documents:
@@ -51,40 +51,29 @@ async def split_document_into_chunks(documents: List[Dict], embedding_model_name
             language = detect(content)
             logger.debug(f"Detected language: {language}")
 
-            # Split the text using the (X/Y) pattern for Arabic documents
             if language == "ar":
-
-                # Pattern to match (X/Y) where X and Y are numbers
                 separator_pattern = r'\(\d+/\d+\)'
-                
-                # Split the text using the pattern, including the separator in the chunks
                 parts = re.split(f'({separator_pattern})', content)
                 chunks = []
                 current_chunk = ""
 
                 for part in parts:
                     if re.match(separator_pattern, part):
-                        # If the current chunk has content, add it to the chunks list
                         if current_chunk.strip():
                             chunks.append(current_chunk.strip())
-                        # Start a new chunk with the separator
                         current_chunk = part
                     else:
-                        # Append the part to the current chunk
                         current_chunk += part
 
-                # Add the last chunk if it has content
                 if current_chunk.strip():
                     chunks.append(current_chunk.strip())
 
-                # Log the number of chunks and a preview of each chunk
                 logger.debug(f"Number of chunks after splitting: {len(chunks)}")
-                if len(chunks) <= 1 :
+                if len(chunks) <= 1:
                     chunks = [para.strip() for para in re.split(r'\n\s*\n|[\u061f\u060c]\s*\n', content) if para.strip()]
                 logger.debug(f"Number of chunks after Arabic split: {len(chunks)}")
                 
             else:
-                # For non-Arabic languages, fall back to the original paragraph-based splitting
                 paragraphs = re.split(r'\n\s*\n|[.!?]\s*\n', content)
                 chunks = [para.strip() for para in paragraphs if para.strip()]
                 if not chunks:
@@ -96,14 +85,13 @@ async def split_document_into_chunks(documents: List[Dict], embedding_model_name
                 logger.warning("No chunks produced")
                 continue
 
-            # Generate embeddings for all chunks at once
             chunk_embeddings = await embedding_handler.generate_embeddings(chunks)
             page_number = doc["metadata"].get("page_number", 1)
 
-            # Create one chunk per split section
             for chunk_num, (chunk, embedding) in enumerate(zip(chunks, chunk_embeddings)):
                 chunked_docs.append({
                     "content": chunk,
+                    "embedding": embedding.tolist(),
                     "metadata": {
                         **doc["metadata"],
                         "chunk_id": len(chunked_docs),
@@ -124,40 +112,90 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, fil
     try:
         processor = DocumentProcessor(chat_id=chat_id, user_id=user_id)
         logger.debug(f"Uploading document: {file_name} of type: {file_type} for user: {user_id} and chat: {chat_id}")
-        extracted_text = await processor.process_file(file_name, file_content, language)
-        # extracted_text = " ".join(extracted_text.split()).strip()
+        
+        # Clean up any existing temporary chunks to prevent accumulation
+        await db.embeddings.delete_many({
+            "chat_id": chat_id,
+            "user_id": user_id,
+            "metadata.file_name": file_name,
+            "kb_id": f"temp_{file_name}"
+        })
+        
+        # Process the file, which stores chunks with embeddings in the embeddings collection
+        extracted_text = await processor.process_file(file_name, file_content, file_type, language)
         logger.debug(f"Extracted text length: {len(extracted_text)} characters")
+        
+        # Save the file to the server
         server_file_path = await save_file_to_server(file_content, file_name, user_id)
         
-        document = [{
-            "content": extracted_text,
-            "metadata": {
-                "user_id": user_id,
-                "file_name": file_name,
-                "chat_id": chat_id,
-                "page_number": 1,
-                "created_at": datetime.utcnow()
-            }
-        }]
-
-        chunks = await split_document_into_chunks(document, embedding_model_name=embedding_model_name)
+        # Retrieve chunks stored by DocumentProcessor
+        chunks = await db.embeddings.find({
+            "chat_id": chat_id,
+            "user_id": user_id,
+            "metadata.file_name": file_name,
+            "kb_id": f"temp_{file_name}"
+        }).to_list(length=None)
         
+        if not chunks:
+            logger.warning(f"No chunks found for file: {file_name}, falling back to split_document_into_chunks")
+            document = [{
+                "content": extracted_text,
+                "metadata": {
+                    "user_id": user_id,
+                    "file_name": file_name,
+                    "chat_id": chat_id,
+                    "page_number": 1,
+                    "created_at": datetime.utcnow()
+                }
+            }]
+            chunks = await split_document_into_chunks(document, embedding_model_name=embedding_model_name)
+            # Convert split_document_into_chunks format to embeddings collection format
+            chunks = [
+                {
+                    "_id": ObjectId(),
+                    "text": chunk["content"],
+                    "embedding": chunk["embedding"],
+                    "chat_id": chat_id,
+                    "user_id": user_id,
+                    "kb_id": f"temp_{file_name}",
+                    "deactivated": False,
+                    "createdAt": datetime.utcnow(),
+                    "metadata": chunk["metadata"]
+                }
+                for chunk in chunks
+            ]
+            if chunks:
+                await db.embeddings.insert_many(chunks)
+        
+        # Create knowledge base entry
         kb_data = KnowledgeBase(
             user_id=user_id,
             chat_id=chat_id,
             name=file_name,
-            content="\n".join([chunk["content"] for chunk in chunks]),
+            content="\n".join([chunk["text"] for chunk in chunks]),
             file_name=file_name,
             file_path=server_file_path,
             created_at=datetime.now(),
             shared_with_chats=[chat_id],
             deactivated=False,
-            embedding_modal=embedding_model_name or "mixed-arabert-english"
+            embedding_modal=embedding_model_name or settings.MODEL_NAME
         ).dict()
         
         result = await db.knowledge_bases.insert_one(kb_data)
         kb_id = str(result.inserted_id)
 
+        # Update chunks with the final kb_id
+        await db.embeddings.update_many(
+            {
+                "chat_id": chat_id,
+                "user_id": user_id,
+                "metadata.file_name": file_name,
+                "kb_id": f"temp_{file_name}"
+            },
+            {"$set": {"kb_id": kb_id}}
+        )
+
+        # Ensure chat exists
         chats_collection = db["chats"]
         chat_exists = await chats_collection.find_one({"_id": ObjectId(chat_id), "user_id": user_id})
         if not chat_exists:
@@ -169,124 +207,32 @@ async def upload_document(user_id: str, file_name: str, file_content: bytes, fil
                 "created_at": datetime.utcnow()
             })
 
-        chunk_texts = [chunk["content"] for chunk in chunks]
-        embeddings = await embedding_handler.generate_embeddings(chunk_texts)
-
-        embeddings_collection = db["embeddings"]
-        embeddings_to_store = [
-            {
-                "_id": ObjectId(),
-                "text": chunk["content"],
-                "embedding": embedding.tolist(),
-                "chat_id": chat_id,
-                "user_id": user_id,
-                "kb_id": kb_id,
-                "deactivated": False,
-                "createdAt": datetime.utcnow(),
-                "metadata": {
-                    **chunk["metadata"],
-                    "embedding_model": embedding_model_name
-                }
-            }
-            for chunk, embedding in zip(chunks, embeddings)
-        ]
-
-        await embeddings_collection.insert_many(embeddings_to_store)
-        await _build_faiss_index(embeddings, [str(doc["_id"]) for doc in embeddings_to_store], chat_id, kb_id)
-
+        logger.info(f"Stored {len(chunks)} embeddings for kb_id: {kb_id}")
         return {"kb_id": kb_id}
     except Exception as e:
         logger.error(f"Error processing document: {str(e)}", exc_info=True)
         raise
 
-async def _build_faiss_index(embeddings: np.ndarray, doc_ids: List[str], chat_id: str, kb_id: str):
-    try:
-        embeddings = embeddings.astype('float32')
-        
-        logger.debug(f"CUDA Available: {torch.cuda.is_available()}")
-        if torch.cuda.is_available():
-            logger.debug(f"Device: {torch.cuda.current_device()} - {torch.cuda.get_device_name(0)}")
-            logger.debug(f"Memory Allocated: {torch.cuda.memory_allocated(0) / 1024**3:.2f} GB")
-            logger.debug(f"Memory Reserved: {torch.cuda.memory_reserved(0) / 1024**3:.2f} GB")
-        
-        logger.info("Building FAISS index (testing CPU-only)")
-        index = faiss.IndexHNSWFlat(DIMENSION, 32)
-        logger.debug("HNSW index created")
-        
-        logger.debug("Setting HNSW parameters")
-        index.hnsw.efConstruction = 200
-        index.hnsw.efSearch = 100
-        logger.debug("HNSW parameters set")
-        
-        logger.debug(f"Normalizing embeddings, shape: {embeddings.shape}")
-        faiss.normalize_L2(embeddings)
-        logger.debug("Embeddings normalized")
-        
-        logger.debug("Adding embeddings to index")
-        index.add(embeddings)
-        logger.debug("Embeddings added to index")
-        
-        index_to_save = index
-        total_embeddings = index.ntotal
-        
-        logger.debug(f"FAISS_INDEX_DIR: {FAISS_INDEX_DIR}")
-        index_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_hnsw.index")
-        mapping_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_id_mapping.json")
-        logger.debug(f"Index path: {index_path}")
-        logger.debug(f"Mapping path: {mapping_path}")
-        logger.debug(f"Directory exists: {os.path.exists(FAISS_INDEX_DIR)}")
-        logger.debug(f"Directory writable: {os.access(FAISS_INDEX_DIR, os.W_OK)}")
-        
-        if not os.path.exists(FAISS_INDEX_DIR):
-            logger.debug("Creating FAISS_INDEX_DIR")
-            os.makedirs(FAISS_INDEX_DIR, exist_ok=True)
-        if not os.access(FAISS_INDEX_DIR, os.W_OK):
-            logger.error(f"Directory {FAISS_INDEX_DIR} is not writable")
-            raise PermissionError(f"Cannot write to {FAISS_INDEX_DIR}")
-        
-        logger.debug("Writing FAISS index to disk")
-        faiss.write_index(index_to_save, index_path)
-        logger.debug("FAISS index written successfully")
-        
-        logger.debug("Writing ID mapping")
-        async with aiofiles.open(mapping_path, 'w') as f:
-            await f.write(json.dumps(doc_ids))
-        logger.debug("ID mapping written successfully")
-        
-        logger.info(f"FAISS HNSW index built and saved for {chat_id}_{kb_id} with {total_embeddings} embeddings")
-    except Exception as e:
-        logger.error(f"Error building FAISS index: {str(e)}")
-        raise
-
 async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, model_name: str, top_k: int = 5, similarity_threshold: float = 0.5) -> List[str]:
     try:
-        # Defensive check: Ensure prompt is a meaningful string
         if not isinstance(prompt, str) or not prompt.strip() or re.match(r'^[0-9a-f]{24}$', prompt):
-            logger.error(f"Invalid prompt received: {prompt}. It looks like an ID, which might indicate an argument mismatch.")
+            logger.error(f"Invalid prompt received: {prompt}")
             raise ValueError("Prompt must be a non-empty string and not an ID-like value.")
 
-        # Check if the prompt is in Arabic
         is_arabic = bool(re.search(r'[\u0600-\u06FF]', prompt))
         logger.debug(f"Prompt: '{prompt}', Is Arabic: {is_arabic}")
 
         if is_arabic:
-            # Step 1: Handle Arabic prompt
             logger.info("Processing Arabic prompt")
             processor = DocumentProcessor(chat_id=chat_id, user_id=user_id)
-            
-            # Step 2: Find keys in the chunks_key_values_collection
-            root_extractor = ArabicRootExtractor() 
-            
+            root_extractor = ArabicRootExtractor()
             triliterization_words = await root_extractor.perform_triliterization(prompt)
-            
             logger.debug(f"Triliterization words: {len(triliterization_words)}")
             
-            # Check if triliterization_words has items
             if triliterization_words:
                 logger.info("Processing triliterization_words with LLM")
                 llm_response_key_value = []
                 
-                # Loop through triliterization_words (assuming it's an array of {key: str, value: str})
                 for word_item in triliterization_words:
                     key = word_item.get('key', '')
                     value = word_item.get('value', '')
@@ -296,62 +242,48 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
                         logger.debug(f"Skipping invalid triliterization item: {word_item}")
                         continue
                     
-                    # Create prompt for LLM
                     llm_prompt = (
                         f"This is a detailed explanation of the word '{key}'. "
                         f"Extract its meaning from the following text: '{value}'. "
-                        f"Remove unnecessary information and provide a concise meaning. It should not increase 100 arabic words"
+                        f"Remove unnecessary information and provide a concise meaning. It should not exceed 100 Arabic words"
                     )
                     logger.debug(f"Created LLM prompt for word '{key}': {llm_prompt[:100]}...")
                     
-                    # Placeholder LLM call
                     llm_response = await call_llm(llm_prompt, model_name=model_name)
-                    
-                    # Store the response in llm_response_key_value
                     llm_response_key_value.append({
                         'key': key,
                         'value': llm_response
                     })
                     logger.debug(f"Added LLM response for word '{key}': {llm_response[:100]}...")
                 
-                # Construct response using llm_response_key_value
                 if llm_response_key_value:
                     logger.info(f"Constructing response from {len(llm_response_key_value)} LLM responses")
                     response = f"السؤال: {prompt}\n\n"
                     response += "المعلومات المستردة:\n"
-                    
                     for item in llm_response_key_value:
                         response += f"- كلمة '{item['key']}': {item['value']}\n"
-                    
                     relevant_chunks = [response]
-                    logger.debug(f"Constructed response: {response}...")
+                    logger.debug(f"Constructed response: {response[:500]}...")
                     return relevant_chunks
                 
-                else:
-                    logger.info("No valid LLM responses; falling back to embedding-based search")
+                logger.info("No valid LLM responses; falling back to embedding-based search")
             
-            # Continue with the original word-based search if triliterization_words is empty
-            # a. Break the sentence into words
             cleaned_prompt = processor.preprocess_arabic_text(prompt)
             logger.debug(f"Cleaned prompt: '{cleaned_prompt}'")
             words = cleaned_prompt.split()
             logger.debug(f"Words extracted from prompt: {words}")
 
-            # b. Find each word in chunks_key_values_collection where key matches the word
             chunks_key_values_collection = db["chunks_key_values"]
             word_values = []
-            matched_words = set()  # To track which words were found
+            matched_words = set()
 
             for word in words:
-                # Skip empty words or words that are purely special characters or problematic tokens
                 if not word or re.match(r'^[?*+.|(){}\[\]\\^$<>]+$', word) or re.search(r'[\(\[\{]\d*$', word):
-                    logger.debug(f"Skipping invalid or problematic word: '{word}'")
+                    logger.debug(f"Skipping invalid word: '{word}'")
                     continue
 
                 logger.debug(f"Searching for word: '{word}' in chunks_key_values_collection")
-                # Escape special regex characters in the word
                 escaped_word = re.escape(word)
-                # Search for the word as a key in the collection
                 chunk = await chunks_key_values_collection.find_one({
                     "key": {"$regex": f"^{escaped_word}$", "$options": "i"},
                     "status": "processed"
@@ -364,35 +296,24 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
                 else:
                     logger.debug(f"No chunk found for word: '{word}'")
 
-            # c. Check if we found any chunks
             if word_values:
-                # d. Construct a meaningful response
                 logger.info(f"Found values for {len(word_values)} words: {matched_words}")
-                # Start with the user prompt
                 response = f"السؤال: {prompt}\n\n"
                 response += "المعلومات المستردة:\n"
-                
-                # Add the values for each matched word
                 for word, value in word_values:
                     response += f"- كلمة '{word}': {value}\n"
-                
                 relevant_chunks = [response]
                 logger.debug(f"Constructed response: {response[:500]}...")
                 return relevant_chunks[:top_k * 3]
 
-            else:
-                logger.info("No chunks found in chunks_key_values_collection for Arabic prompt; falling back to embedding-based search")
+            logger.info("No chunks found in chunks_key_values_collection; falling back to embedding-based search")
 
-        # Step 3: If prompt is not Arabic or no chunks were found for Arabic prompt, proceed with the original embedding-based search
         logger.info("Proceeding with embedding-based search")
-
-        # Generate the query embedding for the prompt
         query_embedding = await embedding_handler.generate_embeddings([prompt])
         query_embedding = query_embedding.astype('float32')
-        faiss.normalize_L2(query_embedding)
+        query_embedding /= np.linalg.norm(query_embedding, axis=1, keepdims=True)
         logger.debug(f"Query embedding generated: {query_embedding.shape}")
 
-        # Fetch knowledge bases for the user and chat
         kb_docs = await db.knowledge_bases.find({"chat_id": chat_id, "user_id": user_id, "deactivated": False}).to_list(length=None)
         if not kb_docs:
             logger.info(f"No knowledge bases found for chat_id: {chat_id}")
@@ -402,66 +323,36 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
         seen_chunks = set()
         embeddings_collection = db["embeddings"]
 
-        # Embedding-based search
         for kb_doc in kb_docs:
             kb_id = str(kb_doc["_id"])
-            index_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_hnsw.index")
-            mapping_path = os.path.join(FAISS_INDEX_DIR, f"{chat_id}_{kb_id}_id_mapping.json")
-
-            if not os.path.exists(index_path) or not os.path.exists(mapping_path):
-                logger.warning(f"Index or mapping not found for {chat_id}_{kb_id}")
-                continue
-
-            # Load the FAISS index and search for similar embeddings
-            index = faiss.read_index(index_path)
-            if hasattr(faiss, "StandardGpuResources") and torch.cuda.is_available():
-                gpu_index = faiss.index_cpu_to_gpu(faiss.StandardGpuResources(), 0, index)
-                distances, indices = gpu_index.search(query_embedding, top_k * 3)
-            else:
-                distances, indices = index.search(query_embedding, top_k * 3)
-            
-            async with aiofiles.open(mapping_path, 'r') as f:
-                doc_ids = json.loads(await f.read())
-            logger.debug(f"Loaded index with {index.ntotal} embeddings, doc_ids: {len(doc_ids)}")
-            logger.debug(f"Search results - distances: {distances[0]}, indices: {indices[0]}")
-
-            # Filter results based on similarity threshold
-            valid_results = []
-            for dist, idx in zip(distances[0], indices[0]):
-                if idx != -1:
-                    similarity = 1 - (dist * dist / 2)
-                    logger.debug(f"Idx: {idx}, Distance: {dist}, Similarity: {similarity}")
-                    if similarity >= similarity_threshold:
-                        valid_results.append((dist, idx))
-
-            if not valid_results:
-                logger.warning(f"No chunks met similarity threshold {similarity_threshold} for kb_id: {kb_id}")
-                continue
-
-            # Sort by distance and take the top_k results
-            valid_results = sorted(valid_results, key=lambda x: x[0])[:top_k]
-            top_indices = [idx for _, idx in valid_results if idx < len(doc_ids)]
-            top_doc_ids = [ObjectId(doc_ids[idx]) for idx in top_indices]
-            logger.debug(f"Top doc IDs: {top_doc_ids}")
-
-            # Fetch the corresponding chunks from the embeddings collection
-            main_chunks = await embeddings_collection.find({
-                "_id": {"$in": top_doc_ids},
+            chunks = await embeddings_collection.find({
                 "chat_id": chat_id,
+                "kb_id": kb_id,
                 "deactivated": False
             }).to_list(length=None)
-            logger.debug(f"Retrieved {len(main_chunks)} main chunks")
+            logger.debug(f"Retrieved {len(chunks)} chunks for kb_id: {kb_id}")
 
-            # Add the main chunk and its context (previous and next chunks)
-            for chunk in main_chunks:
+            if not chunks:
+                continue
+
+            chunk_embeddings = np.array([chunk["embedding"] for chunk in chunks], dtype=np.float32)
+            chunk_embeddings /= np.linalg.norm(chunk_embeddings, axis=1, keepdims=True)
+            similarities = np.dot(chunk_embeddings, query_embedding.T).flatten()
+            logger.debug(f"Computed similarities: {similarities.shape}")
+
+            scored_chunks = [
+                (sim, chunk) for sim, chunk in zip(similarities, chunks)
+                if sim >= similarity_threshold
+            ]
+            scored_chunks = sorted(scored_chunks, key=lambda x: x[0], reverse=True)[:top_k]
+
+            for sim, chunk in scored_chunks:
                 if chunk["_id"] in seen_chunks:
                     continue
 
                 chunk_num = chunk["metadata"]["chunk_number"]
                 embedding_model = chunk["metadata"]["embedding_model"]
-                kb_id = chunk["kb_id"]
 
-                # Fetch the previous chunk for context
                 prev_chunk = await embeddings_collection.find_one({
                     "chat_id": chat_id,
                     "kb_id": kb_id,
@@ -470,7 +361,6 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
                     "deactivated": False
                 })
 
-                # Fetch the next chunk for context
                 next_chunk = await embeddings_collection.find_one({
                     "chat_id": chat_id,
                     "kb_id": kb_id,
@@ -479,47 +369,28 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
                     "deactivated": False
                 })
 
-                # Add the previous chunk if it exists and hasn't been seen
                 if prev_chunk and prev_chunk["_id"] not in seen_chunks:
                     relevant_chunks.append(prev_chunk["text"])
                     seen_chunks.add(prev_chunk["_id"])
                     logger.debug(f"Added previous chunk: {prev_chunk['_id']}")
 
-                # Add the main chunk
                 relevant_chunks.append(chunk["text"])
                 seen_chunks.add(chunk["_id"])
-                logger.debug(f"Added main chunk: {chunk['_id']}")
+                logger.debug(f"Added main chunk: {chunk['_id']} (similarity: {sim})")
 
-                # Add the next chunk if it exists and hasn't been seen
                 if next_chunk and next_chunk["_id"] not in seen_chunks:
                     relevant_chunks.append(next_chunk["text"])
                     seen_chunks.add(next_chunk["_id"])
                     logger.debug(f"Added next chunk: {next_chunk['_id']}")
 
-        logger.info(f"Retrieved {len(relevant_chunks)} relevant chunks with context for query")
+        logger.info(f"Retrieved {len(relevant_chunks)} relevant chunks with context")
         return relevant_chunks[:top_k * 3]
-
     except Exception as e:
         logger.error(f"Error retrieving chunks: {str(e)}")
         raise
 
-# Placeholder LLM call method (to be replaced with actual implementation)
 async def call_llm(prompt: str, model_name: str = settings.MODEL_NAME, max_tokens: int = 4096, temperature: float = 0.7, timeout: int = 60) -> str:
-    """
-    Call the Ollama API with a non-streaming request to get a complete response.
-    
-    Args:
-        prompt: The input prompt for the LLM.
-        model_name: The name of the model to use.
-        max_tokens: Maximum context tokens for the model.
-        temperature: Sampling temperature for the model.
-        timeout: Timeout for the HTTP request in seconds.
-    
-    Returns:
-        The formatted response from the LLM as a string.
-    """
     try:
-        # Construct the message payload
         payload = {
             "model": model_name,
             "stream": False,
@@ -537,13 +408,12 @@ async def call_llm(prompt: str, model_name: str = settings.MODEL_NAME, max_token
             async with session.post(
                 f"{settings.OLLAMA_URL}/api/chat",
                 json=payload,
-                timeout=aiohttp.ClientTimeout(None)
+                timeout=aiohttp.ClientTimeout(total=timeout)
             ) as response:
                 if response.status != 200:
                     logger.error(f"Ollama API error: {response.status}")
                     raise Exception(f"Ollama API error: {response.status}")
                 
-                # Parse the response
                 data = await response.json()
                 content = data.get("message", {}).get("content", "")
                 
@@ -552,11 +422,10 @@ async def call_llm(prompt: str, model_name: str = settings.MODEL_NAME, max_token
                     return ""
                 
                 return content.strip()
-                
     except Exception as e:
         logger.error(f"Error calling LLM: {str(e)}")
         raise
-   
+
 async def save_file_to_server(file_content: bytes, file_name: str, user_id: str) -> str:
     upload_dir = os.path.join(settings.BASE_DIR, "uploads", "knowledge-base")
     os.makedirs(upload_dir, exist_ok=True)

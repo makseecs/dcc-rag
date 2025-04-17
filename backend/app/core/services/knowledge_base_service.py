@@ -6,7 +6,6 @@ import re
 import jwt
 import json
 import aiofiles
-from app.core.services.embedding_handler import EmbeddingHandler
 from app.core.services.trilietrization import ArabicRootExtractor
 import faiss
 import nltk

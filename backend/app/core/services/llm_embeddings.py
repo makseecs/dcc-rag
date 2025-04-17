@@ -13,7 +13,7 @@ logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
 class LLMEmbeddingHandler:
-    def __init__(self, model_name= settings.MODEL_NAME, api_url='http://localhost:11434'):
+    def __init__(self, model_name= settings.MODEL_NAME, api_url=settings.OLLAMA_URL):
         """Initialize the Ollama embedding model via REST API."""
         self.model = model_name
         self.api_url = api_url.rstrip('/')

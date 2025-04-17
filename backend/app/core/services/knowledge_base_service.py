@@ -23,6 +23,7 @@ from bson import ObjectId
 from app.core.models import KnowledgeBase
 from app.core.config import db, settings
 from app.core.services.document_processor import DocumentProcessor
+from app.core.services.llm_embeddings import LLMEmbeddingProcessor
 
 nltk.download('punkt')
 
@@ -876,6 +877,20 @@ async def search_quran_verses(
                 raise ValueError("surah_index must be a valid number")
             logger.debug(f"Surah Name: {surah_name}, Surah Index: {formatted_surah_index}")
         
+        # Step 0: Check from embeddings collection
+        embeddings_collection = db[f"quran_embeddings_{model_name}"]
+        existing_embedding = await embeddings_collection.find_one({
+            "text": normalized_prompt,
+          })
+        if existing_embedding:
+            logger.debug(f"Found existing embedding for prompt: {normalized_prompt}")
+            return [{
+                "text": quran_verse["text"],
+                "distance": 100,
+                "surah_name": surah_name,
+                "surah_index": surah_index,
+                "ayat_number": quran_verse.get("verse_number", 1)
+            }]
         # Step 1: Generate the query embedding for the prompt
         query_embedding = await embedding_handler.generate_embeddings_quran([normalized_prompt])
         query_embedding = query_embedding.astype('float32')
@@ -1085,3 +1100,29 @@ def cleanup_temp_dir(temp_dir: str):
             logger.debug(f"Cleaned up temporary directory: {temp_dir}")
     except Exception as e:
         logger.error(f"Error cleaning up temporary directory {temp_dir}: {str(e)}")  
+        
+async def calculate_embeddings(text1: str, text2: str):
+    """
+    Calculate the cosine similarity between two text embeddings.
+    
+    Args:
+        text1 (str): First text input.
+        text2 (str): Second text input.
+    
+    Returns:
+        float: Cosine similarity score between the two embeddings.
+    """
+    try:
+        processor = LLMEmbeddingProcessor()
+        # Generate embeddings for both texts
+        embedding1 = await processor.generate_query_embedding(text1)
+        embedding2 = await processor.generate_query_embedding(text2)
+        print(f"EMBEDDINGS 1: {embedding1}")
+        print(f"EMBEDDINGS 2: {embedding2}")
+        # Calculate cosine similarity
+        distance = processor.calculate_cosine_distance(embedding1, embedding2)
+        print(f"Cosine distance between prompts: {distance}")
+        return float(distance)
+    except Exception as e:
+        logger.error(f"Error calculating embeddings: {str(e)}")
+        raise       

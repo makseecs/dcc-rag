@@ -91,6 +91,7 @@ class EmbeddingHandler:
         except Exception as e:
             logger.error(f"Error generating embeddings: {str(e)}")
             raise
+    
     async def generate_embeddings_quran(self, texts: List[str]) -> np.ndarray:
         try:
             embeddings = []
@@ -171,6 +172,23 @@ class EmbeddingHandler:
         except Exception as e:
             logger.error(f"Error generating embeddings: {str(e)}")
             raise
+        
+    def calculate_cosine_distance(self, embedding1: np.ndarray, embedding2: np.ndarray) -> float:
+        """Calculate cosine distance between two embeddings."""
+        # Ensure embeddings are 2D arrays
+        if embedding1.ndim == 1:
+            embedding1 = embedding1.reshape(1, -1)
+        if embedding2.ndim == 1:
+            embedding2 = embedding2.reshape(1, -1)
+        
+        # Cosine distance = 1 - cosine similarity
+        cosine_similarity = np.dot(embedding1, embedding2.T) / (
+            np.linalg.norm(embedding1) * np.linalg.norm(embedding2)
+        )
+        cosine_distance = 1 - cosine_similarity
+        
+        logger.debug(f"Cosine distance calculated: {cosine_distance}")
+        return cosine_distance
     
     def _pad_to_768(self, embeddings: np.ndarray) -> np.ndarray:
         """Pad MiniLM's 384 dimensions to match AraBERT's 768 dimensions."""

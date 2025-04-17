@@ -69,7 +69,7 @@ Response Structure:
     TEMPERATURE: float = os.getenv("TEMPERATURE", 0.2)
     TOP_P: float = os.getenv("TOP_P", 3)
     TOP_K: int = os.getenv("TOP_K", 10)
-    MODEL_NAME: str = os.getenv("MODEL_NAME", "qwen2.5:14b")
+    MODEL_NAME: str = os.getenv("MODEL_NAME", "llama3.1:latest")
     LLM_URL_EMBEDDINGS: str = os.getenv("LLM_URL_EMBEDDINGS", "http://gaztec.ddns.net:11434/api/embeddings")
     OLLAMA_URL: str = os.getenv("OLLAMA_URL", "http://gaztec.ddns.net:11434")
     EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L12-v2")

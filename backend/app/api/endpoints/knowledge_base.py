@@ -20,6 +20,7 @@ import os
 from bson import ObjectId
 
 from app.core.services.knowledge_base_service import (
+    calculate_embeddings,
     cleanup_temp_dir,
     insert_quran_verses,
     process_quran_array,
@@ -345,3 +346,20 @@ async def camelize_text_endpoint(
     
     # Return the camelized text
     return {"camelized_text": camelized_text}
+class EmbeddingRequest(BaseModel):
+    text1: str
+    text2: str
+    
+@router.post("/check-embeddings")
+async def check_embeddings_endpoint(
+    request_body: EmbeddingRequest = Body(...),  # Expecting JSON body with "text" field
+):
+    """
+    Check the embeddings for a given text received in the request body.
+    """
+    
+    print(f"Received text: {request_body.text1, request_body.text2}")
+    embeddings = await calculate_embeddings(request_body.text1, request_body.text2)
+    
+    # Return the embeddings
+    return {"embeddings": embeddings}

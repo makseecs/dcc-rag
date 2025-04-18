@@ -1,1 +1,1 @@
-from .endpoints import chat, documents, settings, knowledge_base
+from .endpoints import chat, settings, knowledge_base

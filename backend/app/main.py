@@ -1,7 +1,7 @@
 from fastapi import FastAPI, WebSocket, status, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from app.api.endpoints import chat, documents, settings, auth, knowledge_base, websocket  # Keep websocket import
+from app.api.endpoints import chat, settings, auth, knowledge_base, websocket  # Keep websocket import
 from app.core.services.auth_service import verify_token
 from app.core.config import settings as config
 from app.core.config import db
@@ -34,7 +34,6 @@ app.add_middleware(
 
 # Include API routers
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
-app.include_router(documents.router, prefix="/api/documents", tags=["documents"])
 app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"]) 
 app.include_router(knowledge_base.router, prefix="/api/knowledge_base", tags=["knowledge_base"]) 

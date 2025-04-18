@@ -41,7 +41,12 @@ mongo_collection = mongo_db["documents"]
 embedding_handler = LLMEmbeddingHandler()
 DIMENSION = embedding_handler.dimension
 
-
+try:
+    import torch
+    TORCH_AVAILABLE = True
+except ImportError:
+    TORCH_AVAILABLE = False
+    
 async def split_document_into_chunks(documents: List[Dict], embedding_model_name: str = settings.MODEL_NAME) -> List[Dict]:
     try:
         chunked_docs = []
@@ -695,41 +700,39 @@ async def insert_quran_verses(
         logger.error(f"Error inserting Quran verses: {str(e)}")
         raise
     
-    
-    
 async def search_quran_verses(
     prompt: str,
-    model_name: str = "llama3.1",
+    model_name: str = "llama3.1:latest",
     top_k: int = 5,
-    similarity_threshold: float = 0.7
-) -> List[dict]:
+    similarity_threshold: float = 0.7,
+    similarity_margin: float = 0.95
+) -> List[Dict]:
     try:
         # Defensive check: Ensure prompt is a meaningful string
         if not isinstance(prompt, str) or not prompt.strip() or re.match(r'^[0-9a-f]{24}$', prompt):
             logger.error(f"Invalid prompt received: {prompt}. It looks like an ID, which might indicate an argument mismatch.")
             raise ValueError("Prompt must be a non-empty string and not an ID-like value.")
+
         # Check if the prompt is in Arabic
         is_arabic = bool(re.search(r'[\u0600-\u06FF]', prompt))
         logger.debug(f"Prompt: '{prompt}', Is Arabic: {is_arabic}")
         if not is_arabic:
             logger.error(f"Prompt is not in Arabic: {prompt}")
             raise ValueError("Prompt must be in Arabic")
-        
-        # Step 0: Normalize and fetch the surah_name and surah_index
-        processor = DocumentProcessor('', '')
+
+        # Step 0: Normalize the prompt
+        processor = DocumentProcessor(chat_id='quran_search', user_id='system')
         normalized_prompt = processor.preprocess_arabic_text(prompt)
         logger.debug(f"Normalized prompt: '{normalized_prompt}'")
-        
+
+        # Step 1: Check for exact match in Quran_Verses collection
         quran_verses_collection = db["Quran_Verses"]
         quran_verse = await quran_verses_collection.find_one({"text": {"$in": [prompt, normalized_prompt]}})
-        if not quran_verse:
-            logger.warning(f"Prompt not found in Quran verses: {prompt}")
-            # Proceed with embedding search even if no exact match
-            surah_name = None
-            surah_index = None
-            formatted_surah_index = None
-        else:
-            # Extract surah_name and surah_index
+        surah_name = None
+        surah_index = None
+        formatted_surah_index = None
+
+        if quran_verse:
             surah_name = quran_verse["surah_name"]
             surah_index = quran_verse["surah_index"]
             try:
@@ -744,28 +747,41 @@ async def search_quran_verses(
                 logger.error(f"Invalid surah_index format: {surah_index}")
                 raise ValueError("surah_index must be a valid number")
             logger.debug(f"Surah Name: {surah_name}, Surah Index: {formatted_surah_index}")
-        
-        # Step 0: Check from embeddings collection
+
+        # Step 2: Check embeddings collection for exact match
         embeddings_collection = db[f"quran_embeddings_{model_name}"]
-        existing_embedding = await embeddings_collection.find_one({
-            "text": normalized_prompt,
-          })
+        existing_embedding = await embeddings_collection.find_one({"text": normalized_prompt})
         if existing_embedding:
             logger.debug(f"Found existing embedding for prompt: {normalized_prompt}")
             return [{
-                "text": quran_verse["text"],
-                "distance": 100,
-                "surah_name": surah_name,
-                "surah_index": surah_index,
-                "ayat_number": quran_verse.get("verse_number", 1)
+                "text": existing_embedding["text"],
+                "distance": 100.0,
+                "surah_name": existing_embedding["metadata"].get("surah_name", surah_name or "Unknown"),
+                "surah_index": existing_embedding["metadata"].get("surah_index", surah_index or "Unknown"),
+                "ayat_number": existing_embedding["metadata"].get("verse_number", 1),
+                "verse_id": str(existing_embedding["_id"])
             }]
-        # Step 1: Generate the query embedding for the prompt
-        query_embedding = await embedding_handler.generate_embeddings_quran([normalized_prompt])
-        query_embedding = query_embedding.astype('float32')
-        faiss.normalize_L2(query_embedding)
-        logger.debug(f"Query embedding generated: {query_embedding.shape}")
 
-        # Step 2: Load the FAISS index and search for similar embeddings
+        # Step 3: Generate query embedding using generate_embeddings
+        try:
+            query_embeddings = await embedding_handler.generate_embeddings([normalized_prompt])
+            query_embedding = query_embeddings[0].astype('float32')
+            faiss.normalize_L2(query_embedding.reshape(1, -1))
+            logger.debug(f"Query embedding generated: {query_embedding.shape}")
+        except Exception as e:
+            logger.error(f"Failed to generate query embedding: {str(e)}")
+            if quran_verse:
+                return [{
+                    "text": quran_verse["text"],
+                    "distance": 0.0,
+                    "surah_name": surah_name,
+                    "surah_index": surah_index,
+                    "ayat_number": quran_verse.get("verse_number", 1),
+                    "verse_id": str(quran_verse["_id"])
+                }]
+            raise ValueError(f"Embedding generation failed: {str(e)}")
+
+        # Step 4: Load FAISS index and search
         result = []
         if surah_name and formatted_surah_index:
             index_path = os.path.join(FAISS_INDEX_DIR, f"{surah_name}_{formatted_surah_index}_hnsw.index")
@@ -774,74 +790,110 @@ async def search_quran_verses(
             if not os.path.exists(index_path) or not os.path.exists(mapping_path):
                 logger.warning(f"Index or mapping not found for {surah_name}_{formatted_surah_index}")
                 if quran_verse:
-                    # Fallback to exact match
-                    result.append({
-                        "text": quran_verse["text"],
-                        "distance": 0,
-                        "surah_name": surah_name,
-                        "surah_index": surah_index,
-                        "ayat_number": quran_verse.get("verse_number", 1)
-                    })
-                return result
-
-            # Load the FAISS index
-            index = faiss.read_index(index_path)
-            if hasattr(faiss, "StandardGpuResources") and torch.cuda.is_available():
-                gpu_index = faiss.index_cpu_to_gpu(faiss.StandardGpuResources(), 0, index)
-                distances, indices = gpu_index.search(query_embedding, top_k * 5)
-            else:
-                distances, indices = index.search(query_embedding, top_k * 5)
-
-            async with aiofiles.open(mapping_path, 'r') as f:
-                doc_ids = json.loads(await f.read())
-            
-            logger.debug(f"Loaded index with {index.ntotal} embeddings, doc_ids: {len(doc_ids)}")
-            logger.debug(f"Search results - distances: {distances[0]}, indices: {indices[0]}")
-
-            # Step 3: Filter results based on similarity threshold
-            valid_results = []
-            for dist, idx in zip(distances[0], indices[0]):
-                if idx != -1 and idx < len(doc_ids):
-                    similarity = max(0, 1 - (dist * dist / 2))
-                    # logger.debug(f"Idx: {idx}, Distance: {dist}, Similarity: {similarity}")
-                    if similarity >= similarity_threshold:
-                        valid_results.append((dist, idx, similarity))
-
-            if not valid_results:
-                logger.warning(f"No chunks met similarity threshold {similarity_threshold} for model name: {model_name}")
-                if quran_verse:
-                    # Fallback to exact match
-                    result.append({
-                        "text": quran_verse["text"],
-                        "distance": 0,
-                        "surah_name": surah_name,
-                        "surah_index": surah_index,
-                        "ayat_number": quran_verse.get("verse_number", 1)
-                    })
-                return result
-
-            # Step 4: Sort by distance and select top results
-            valid_results = sorted(valid_results, key=lambda x: x[0])  # Sort by distance (ascending)
-            
-            # Get the top similarity for filtering
-            top_similarity = valid_results[0][2]
-            similarity_margin = top_similarity * 0.95  # Relaxed to 95%
-            
-            filtered_results = [
-                (dist, idx) for dist, idx, sim in valid_results
-                if sim >= similarity_margin
-            ][:top_k]
-
-            if not filtered_results:
-                logger.warning(f"No chunks within similarity margin {similarity_margin}")
-                if quran_verse:
-                    # Fallback to exact match
                     result.append({
                         "text": quran_verse["text"],
                         "distance": 0.0,
                         "surah_name": surah_name,
                         "surah_index": surah_index,
-                        "ayat_number": quran_verse.get("verse_number", 1)
+                        "ayat_number": quran_verse.get("verse_number", 1),
+                        "verse_id": str(quran_verse["_id"])
+                    })
+                return result
+
+            try:
+                index = faiss.read_index(index_path)
+                logger.debug(f"Loaded FAISS index: {index_path} with {index.ntotal} embeddings")
+            except Exception as e:
+                logger.error(f"Failed to load FAISS index {index_path}: {str(e)}")
+                if quran_verse:
+                    result.append({
+                        "text": quran_verse["text"],
+                        "distance": 0.0,
+                        "surah_name": surah_name,
+                        "surah_index": surah_index,
+                        "ayat_number": quran_verse.get("verse_number", 1),
+                        "verse_id": str(quran_verse["_id"])
+                    })
+                return result
+
+            try:
+                async with aiofiles.open(mapping_path, 'r') as f:
+                    doc_ids = json.loads(await f.read())
+                logger.debug(f"Loaded mapping: {mapping_path} with {len(doc_ids)} IDs")
+            except Exception as e:
+                logger.error(f"Failed to load mapping {mapping_path}: {str(e)}")
+                if quran_verse:
+                    result.append({
+                        "text": quran_verse["text"],
+                        "distance": 0.0,
+                        "surah_name": surah_name,
+                        "surah_index": surah_index,
+                        "ayat_number": quran_verse.get("verse_number", 1),
+                        "verse_id": str(quran_verse["_id"])
+                    })
+                return result
+
+            try:
+                if TORCH_AVAILABLE and torch.cuda.is_available():
+                    gpu_index = faiss.index_cpu_to_gpu(faiss.StandardGpuResources(), 0, index)
+                    distances, indices = gpu_index.search(query_embedding.reshape(1, -1), top_k * 5)
+                else:
+                    distances, indices = index.search(query_embedding.reshape(1, -1), top_k * 5)
+                logger.debug(f"FAISS search results - distances: {distances[0]}, indices: {indices[0]}")
+            except Exception as e:
+                logger.error(f"FAISS search failed: {str(e)}")
+                if quran_verse:
+                    result.append({
+                        "text": quran_verse["text"],
+                        "distance": 0.0,
+                        "surah_name": surah_name,
+                        "surah_index": surah_index,
+                        "ayat_number": quran_verse.get("verse_number", 1),
+                        "verse_id": str(quran_verse["_id"])
+                    })
+                return result
+
+            # Step 5: Filter results
+            valid_results = []
+            for dist, idx in zip(distances[0], indices[0]):
+                if idx != -1 and idx < len(doc_ids):
+                    similarity = max(0, 1 - (dist * dist / 2))
+                    if similarity >= similarity_threshold:
+                        valid_results.append((dist, idx, similarity))
+                        logger.debug(f"Idx: {idx}, Distance: {dist}, Similarity: {similarity}")
+
+            if not valid_results:
+                logger.warning(f"No chunks met similarity threshold {similarity_threshold} for model: {model_name}")
+                if quran_verse:
+                    result.append({
+                        "text": quran_verse["text"],
+                        "distance": 0.0,
+                        "surah_name": surah_name,
+                        "surah_index": surah_index,
+                        "ayat_number": quran_verse.get("verse_number", 1),
+                        "verse_id": str(quran_verse["_id"])
+                    })
+                return result
+
+            # Step 6: Sort and filter by similarity margin
+            valid_results = sorted(valid_results, key=lambda x: x[0])
+            top_similarity = valid_results[0][2]
+            similarity_margin_threshold = top_similarity * similarity_margin
+            filtered_results = [
+                (dist, idx) for dist, idx, sim in valid_results
+                if sim >= similarity_margin_threshold
+            ][:top_k]
+
+            if not filtered_results:
+                logger.warning(f"No chunks within similarity margin {similarity_margin_threshold}")
+                if quran_verse:
+                    result.append({
+                        "text": quran_verse["text"],
+                        "distance": 0.0,
+                        "surah_name": surah_name,
+                        "surah_index": surah_index,
+                        "ayat_number": quran_verse.get("verse_number", 1),
+                        "verse_id": str(quran_verse["_id"])
                     })
                 return result
 
@@ -849,50 +901,63 @@ async def search_quran_verses(
             top_doc_ids = [ObjectId(doc_ids[idx]) for idx in top_indices]
             logger.debug(f"Top doc IDs: {top_doc_ids}")
 
-            # Step 5: Fetch the corresponding chunks
-            embeddings_collection = db[f"quran_embeddings_{model_name}"]
-            main_chunks = await embeddings_collection.find({
-                "_id": {"$in": top_doc_ids},
-            }).to_list(length=None)
-            logger.debug(f"Retrieved {len(main_chunks)} main chunks")
+            # Step 7: Fetch chunks from embeddings collection
+            try:
+                main_chunks = await embeddings_collection.find({
+                    "_id": {"$in": top_doc_ids},
+                }).to_list(length=None)
+                logger.debug(f"Retrieved {len(main_chunks)} main chunks")
+            except Exception as e:
+                logger.error(f"Failed to fetch chunks from embeddings collection: {str(e)}")
+                if quran_verse:
+                    result.append({
+                        "text": quran_verse["text"],
+                        "distance": 0.0,
+                        "surah_name": surah_name,
+                        "surah_index": surah_index,
+                        "ayat_number": quran_verse.get("verse_number", 1),
+                        "verse_id": str(quran_verse["_id"])
+                    })
+                return result
 
-            # Step 6: Map chunks to their distances and validate
+            # Step 8: Map chunks to distances and validate
             doc_id_to_distance = {ObjectId(doc_ids[idx]): dist for dist, idx in filtered_results}
             for chunk in main_chunks:
                 doc_id = chunk["_id"]
                 if doc_id in doc_id_to_distance:
                     chunk_text = chunk["text"]
-                    # Validate relevance by comparing normalized texts
                     normalized_chunk = processor.preprocess_arabic_text(chunk_text)
                     if normalized_chunk == normalized_prompt:
-                        distance = 100  # Exact match
+                        distance = 100.0
                     else:
-                        distance = (doc_id_to_distance[doc_id]*100)
+                        distance = doc_id_to_distance[doc_id] * 100
                     result.append({
                         "text": chunk_text,
                         "distance": float(distance),
-                        "surah_name": surah_name,
-                        "surah_index": surah_index,
-                        "ayat_number": chunk["metadata"].get("verse_number", 1)
+                        "surah_name": chunk["metadata"].get("surah_name", surah_name or "Unknown"),
+                        "surah_index": chunk["metadata"].get("surah_index", surah_index or "Unknown"),
+                        "ayat_number": chunk["metadata"].get("verse_number", 1),
+                        "verse_id": str(doc_id)
                     })
 
-        # If no results and exact match exists, use it
+        # Step 9: Fallback to exact match if no results
         if not result and quran_verse:
             result.append({
                 "text": quran_verse["text"],
                 "distance": 0.0,
                 "surah_name": surah_name,
                 "surah_index": surah_index,
-                "ayat_number": quran_verse.get("verse_number", 1)
+                "ayat_number": quran_verse.get("verse_number", 1),
+                "verse_id": str(quran_verse["_id"])
             })
 
-        logger.info(f"Returning {len(result)} chunks with text and distance")
+        logger.info(f"Returning {len(result)} Quran verses with text and distance")
         return result
-    
+
     except Exception as e:
         logger.error(f"Error retrieving Quran verses: {str(e)}")
         raise
-
+    
 async def process_quran_array(input_file: str, output_file: str, model_name: str = "llama3.1", top_k: int = 5):
     """
     Process a Quran verse array, search for matches using search_quran_verses, and write results to a JSON file.

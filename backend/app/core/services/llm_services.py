@@ -484,7 +484,6 @@ async def call_llm(
             })
 
         # Log messages for debugging
-        logger.debug(f"Messages before token counting: {sanitize_dict(messages)}")
         total_tokens = count_tokens(messages)
         logger.debug(f"Total tokens: {total_tokens}")
         MAX_TOKEN_LIMIT = min(settings.MAX_TOKENS, 120000)

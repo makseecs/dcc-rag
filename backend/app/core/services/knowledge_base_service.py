@@ -224,58 +224,123 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
             raise ValueError("Prompt must be a non-empty string and not an ID-like value.")
 
         is_arabic = bool(re.search(r'[\u0600-\u06FF]', prompt))
-        logger.debug(f"Prompt: '{prompt}', Is Arabic: {is_arabic}")
+
+        modified_prompt = prompt
+        quran_references = []
 
         if is_arabic:
             logger.info("Processing Arabic prompt")
             processor = DocumentProcessor(chat_id=chat_id, user_id=user_id)
+
+            # Step 1: Extract complete Quranic ayats from the prompt
+            # Pattern to match continuous Arabic text with Quranic symbols, diacritics, spaces, and newlines
+            arabic_pattern = r'[\u0600-\u06FF\u0610-\u061A\u064B-\u065F\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED\s\n]+(?:[\u0600-\u06FF\u0610-\u061A\u064B-\u065F\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED\s\n]+[\u061B\u061F\u060C\u06DD]?)*'
+            potential_ayats = re.findall(arabic_pattern, prompt, re.MULTILINE | re.DOTALL)
+
+            # Step 2: Check each ayat for Quran verses
+            try:
+                quran_results = []
+                for ayat in potential_ayats:
+                    ayat = ayat.strip()
+                    print(f"Found potential ayat: '{ayat}'")
+                    if len(ayat) < 20:  # Increased threshold to avoid non-ayat text
+                        continue
+
+                    logger.debug(f"Searching for ayat: ...'")
+                    ayat_results = await search_quran_verses(prompt=ayat)
+                    logger.debug(f"Quran search for ayat ...' returned {len(ayat_results)} results")
+                    quran_results.extend(ayat_results)
+
+                # Step 3: Process found ayats and update prompt
+                if quran_results:
+                    for result in quran_results:
+                        verse_text = result["text"]
+                        surah_name = result["surah_name"]
+                        surah_index = result["surah_index"]
+                        ayat_number = result["ayat_number"]
+                        verse_id = result["verse_id"]
+
+                        logger.debug(f"Matched verse...' with ID: {verse_id}")
+
+                        # Replace the verse text in the prompt if it exists
+                        if verse_text in modified_prompt:
+                            modified_prompt = modified_prompt.replace(verse_text, verse_text)
+                            logger.debug(f"Verse '...' found in prompt, keeping as is")
+                        else:
+                            logger.debug(f"Verse '...' not found in prompt, attempting replacement")
+                            # Replace similar text segments
+                            modified_prompt = re.sub(
+                                r'[\u0600-\u06FF\u0610-\u061A\u064B-\u065F\u06D6-\u06DC\u06DF-\u06E8\u06EA-\u06ED\s\n]+',
+                                lambda m: verse_text if m.group(0).strip() in verse_text or verse_text in m.group(0).strip() else m.group(0),
+                                modified_prompt,
+                                flags=re.MULTILINE | re.DOTALL
+                            )
+                            logger.debug(f"Updated prompt after replacement")
+
+                        reference = f"سورة {surah_name} ({surah_index}:{ayat_number})"
+                        quran_references.append(reference)
+                        logger.debug(f"Added reference: {reference}")
+
+                else:
+                    logger.warning("No Quran verses found in any ayats")
+
+            except Exception as e:
+                logger.warning(f"Quran verse search failed: {str(e)}, proceeding with original prompt")
+
+            # Step 4: Process triliterization for Arabic prompt
             root_extractor = ArabicRootExtractor()
-            triliterization_words = await root_extractor.perform_triliterization(prompt)
+            triliterization_words = await root_extractor.perform_triliterization(modified_prompt)
             logger.debug(f"Triliterization words: {len(triliterization_words)}")
-            
+
             if triliterization_words:
                 logger.info("Processing triliterization_words with LLM")
                 llm_response_key_value = []
-                
+
                 for word_item in triliterization_words:
                     key = word_item.get('key', '')
                     value = word_item.get('value', '')
                     word_count = word_item.get('word_count', 0)
-                    
-                    if not key or not value or word_count <= 100:
+
+                    if not key or not value:
                         logger.debug(f"Skipping invalid triliterization item: {word_item}")
                         continue
-                    
+
+                    references_text = "\n".join([f"- {ref}" for ref in quran_references]) if quran_references else "لا توجد مراجع قرآنية"
                     llm_prompt = (
                         f"This is a detailed explanation of the word '{key}'. "
                         f"Extract its meaning from the following text: '{value}'. "
-                        f"Remove unnecessary information and provide a concise meaning. It should not exceed 100 Arabic words"
+                        f"Provide a comprehensive meaning without removing any relevant details. "
+                        f"If relevant, include the following Quranic references in the response:\n{references_text}"
                     )
-                    logger.debug(f"Created LLM prompt for word '{key}': {llm_prompt[:100]}...")
-                    
+                    logger.debug(f"Created LLM prompt for word '{key}'")
+
                     llm_response = await call_llm(llm_prompt, model_name=model_name)
                     llm_response_key_value.append({
                         'key': key,
                         'value': llm_response
                     })
-                    logger.debug(f"Added LLM response for word '{key}': {llm_response[:100]}...")
-                
+                    logger.debug(f"Added LLM response for word '{key}'")
+
                 if llm_response_key_value:
                     logger.info(f"Constructing response from {len(llm_response_key_value)} LLM responses")
-                    response = f"السؤال: {prompt}\n\n"
+                    response = f"السؤال: {modified_prompt}\n\n"
                     response += "المعلومات المستردة:\n"
                     for item in llm_response_key_value:
                         response += f"- كلمة '{item['key']}': {item['value']}\n"
+                    if quran_references:
+                        response += "\nالمراجع القرآنية:\n"
+                        for ref in quran_references:
+                            response += f"- {ref}\n"
                     relevant_chunks = [response]
-                    logger.debug(f"Constructed response: {response[:500]}...")
+                    logger.debug(f"Constructed response:")
                     return relevant_chunks
-                
+
                 logger.info("No valid LLM responses; falling back to embedding-based search")
-            
-            cleaned_prompt = processor.preprocess_arabic_text(prompt)
+
+            cleaned_prompt = processor.preprocess_arabic_text(modified_prompt)
             logger.debug(f"Cleaned prompt: '{cleaned_prompt}'")
             words = cleaned_prompt.split()
-            logger.debug(f"Words extracted from prompt: {words}")
+            logger.debug(f"Words extracted from prompt")
 
             chunks_key_values_collection = db["chunks_key_values"]
             word_values = []
@@ -302,18 +367,22 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
 
             if word_values:
                 logger.info(f"Found values for {len(word_values)} words: {matched_words}")
-                response = f"السؤال: {prompt}\n\n"
+                response = f"السؤال: {modified_prompt}\n\n"
                 response += "المعلومات المستردة:\n"
                 for word, value in word_values:
                     response += f"- كلمة '{word}': {value}\n"
+                if quran_references:
+                    response += "\nالمراجع القرآنية:\n"
+                    for ref in quran_references:
+                        response += f"- {ref}\n"
                 relevant_chunks = [response]
-                logger.debug(f"Constructed response: {response[:500]}...")
+                logger.debug(f"Constructed response: ...")
                 return relevant_chunks[:top_k * 3]
 
             logger.info("No chunks found in chunks_key_values_collection; falling back to embedding-based search")
 
         logger.info("Proceeding with embedding-based search")
-        query_embedding = await embedding_handler.generate_embeddings([prompt])
+        query_embedding = await embedding_handler.generate_embeddings([modified_prompt])
         query_embedding = query_embedding.astype('float32')
         query_embedding /= np.linalg.norm(query_embedding, axis=1, keepdims=True)
         logger.debug(f"Query embedding generated: {query_embedding.shape}")
@@ -387,12 +456,16 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
                     seen_chunks.add(next_chunk["_id"])
                     logger.debug(f"Added next chunk: {next_chunk['_id']}")
 
+        if quran_references and relevant_chunks:
+            relevant_chunks[-1] += "\n\nالمراجع القرآنية:\n" + "\n".join([f"- {ref}" for ref in quran_references])
+            logger.debug(f"Appended Quran references to last chunk")
+
         logger.info(f"Retrieved {len(relevant_chunks)} relevant chunks with context")
         return relevant_chunks[:top_k * 3]
     except Exception as e:
         logger.error(f"Error retrieving chunks: {str(e)}")
         raise
-
+    
 async def call_llm(prompt: str, model_name: str = settings.MODEL_NAME, max_tokens: int = 4096, temperature: float = 0.7, timeout: int = 60) -> str:
     try:
         payload = {
@@ -702,9 +775,9 @@ async def insert_quran_verses(
     
 async def search_quran_verses(
     prompt: str,
-    model_name: str = "llama3.1:latest",
+    model_name: str = "llama3.1",
     top_k: int = 5,
-    similarity_threshold: float = 0.7,
+    similarity_threshold: float = 0.5,
     similarity_margin: float = 0.95
 ) -> List[Dict]:
     try:
@@ -750,7 +823,7 @@ async def search_quran_verses(
 
         # Step 2: Check embeddings collection for exact match
         embeddings_collection = db[f"quran_embeddings_{model_name}"]
-        existing_embedding = await embeddings_collection.find_one({"text": normalized_prompt})
+        existing_embedding = await embeddings_collection.find_one({"text": {"$regex":normalized_prompt, "$options": "i"}})
         if existing_embedding:
             logger.debug(f"Found existing embedding for prompt: {normalized_prompt}")
             return [{

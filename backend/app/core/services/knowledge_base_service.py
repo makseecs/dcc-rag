@@ -350,7 +350,7 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
                                     embeddings = outputs.last_hidden_state.mean(dim=1)
                                     similarity = torch.cosine_similarity(embeddings[0], embeddings[1], dim=0).item()
 
-                                if similarity >= 0.80:
+                                if similarity >= 0.7:
                                     validated_ayats.append((ayat, result))
                                     logger.debug(f"Validated ayat '{ayat}' with similarity {similarity}")
                                 else:
@@ -398,7 +398,7 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
                     verse_id = result["verse_id"]
                     original_verse = result["original_verse"]
 
-                    logger.debug(f"Matched verse '{verse_text}' with ID: {verse_id}")
+                    logger.debug(f"Matched verse with ID: {verse_id}")
                     modified_prompt = modified_prompt.replace(ayat, original_verse) if ayat != original_verse else modified_prompt
                     reference = f"سورة {surah_name} ({surah_index}:{ayat_number})"
                     quran_references.append(reference)
@@ -408,7 +408,7 @@ async def retrieve_relevant_chunks(prompt: str, chat_id: str, user_id: str, mode
 
             # Step 5: Process triliterization
             root_extractor = ArabicRootExtractor()
-            triliterization_words = await root_extractor.perform_triliterization(modified_prompt)
+            triliterization_words = await root_extractor.perform_triliterization(" ".join(quran_references))
             logger.debug(f"Triliterization words: {len(triliterization_words)}")
 
             if triliterization_words:
@@ -994,7 +994,7 @@ async def fuzzy_match_verses(normalized_prompt: str, embeddings_collection, top_
     for verse in verses:
         verse_text = verse["text"]
         similarity = fuzz.ratio(normalized_prompt, verse_text) / 100.0
-        if similarity >= 0.80:
+        if similarity >= 0.7:
             fuzzy_results.append({
                 "similarity": similarity,
                 "verse": verse

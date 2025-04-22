@@ -345,7 +345,7 @@ async def call_llm(
             try:
                 is_arabic = bool(re.search(r'[\u0600-\u06FF]', prompt))
                 if is_arabic:
-                    system_prompt = "You are an Arabic-speaking assistant. Please respond in Arabic. " + settings.SYSTEM_PROMPT_ARABIC
+                    system_prompt = settings.SYSTEM_PROMPT_ARABIC
 
                 rag_results = await retrieve_relevant_chunks(
                     prompt, chat_id, chat["user_id"],

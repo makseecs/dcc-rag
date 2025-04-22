@@ -237,7 +237,6 @@ async def stream_ollama_response(
         "stream": True,
         "messages": message_chunk,
         "options": {
-            "num_ctx": max_tokens,
             "temperature": temperature,
             "num_predict": 500
         }
@@ -323,7 +322,7 @@ async def call_llm(
     try:
         # Step 1: Retrieve from Database
         chat, knowledge_bases, user_settings = await asyncio.wait_for(fetch_data_with_timeout(chat_id, doc_id), timeout=timeout)
-        max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 4000)
+        max_tokens = min(user_settings.get("MAX_TOKENS", 20000), 40000)
         max_context_tokens = int(max_tokens * 0.7)
         max_history_tokens = int(max_tokens * 0.2)
 
@@ -436,15 +435,28 @@ async def call_llm(
         context_metadata = sanitize_dict(context_metadata)
         logger.debug(f"Sanitized context_metadata: {context_metadata}")
 
-        # Step 3: Process Chat History
+        # Step 3: Process Chat History (Only if Relevant)
         messages = [{"role": "system", "content": system_prompt}]
         if chat_history:
-            logger.info(f"Processing chat history, history_length: {len(chat_history)}")
-            filtered_history = await filter_relevant_history(chat_history, prompt, max_history_tokens)
-            logger.debug(f"Filtered history: {len(filtered_history)} messages after relevance filtering")
-            summarized_history = await summarize_history(filtered_history, max_history_tokens)
-            logger.debug(f"Summarized history: {len(summarized_history)} messages after summarization")
-            messages.extend(summarized_history)
+            logger.info(f"Checking chat history relevance, history_length: {len(chat_history)}")
+            # Heuristic to detect if history is relevant
+            history_keywords = [
+                "previous", "earlier", "last time", "before", "past",
+                "yesterday", "previously", "history", "prior", "recent"
+            ]
+            is_history_relevant = any(keyword in prompt.lower() for keyword in history_keywords)
+            
+            if is_history_relevant:
+                logger.debug("History deemed relevant based on keyword match")
+                filtered_history = await filter_relevant_history(chat_history, prompt, max_history_tokens)
+                logger.debug(f"Filtered history: {len(filtered_history)} messages after relevance filtering")
+                summarized_history = await summarize_history(filtered_history, max_history_tokens)
+                logger.debug(f"Summarized history: {len(summarized_history)} messages after summarization")
+                messages.extend(summarized_history)
+            else:
+                logger.debug("No history included: query does not reference past conversations")
+        else:
+            logger.debug("No chat history provided")
 
         # Step 4: Add Context and Prompt
         if rag_results and context:
@@ -493,16 +505,18 @@ async def call_llm(
             current_chunk = [{"role": "system", "content": system_prompt}]
             current_tokens = count_tokens([{"role": "system", "content": system_prompt}])
 
-            for msg in messages[1:]:
+            # Ensure context and prompt are preserved in each chunk
+            context_message = messages[-1] if messages[-1]["role"] == "user" else messages[-2]
+            for msg in messages[1:-1]:  # Exclude system prompt and final context+prompt
                 msg_tokens = count_tokens([msg])
                 if msg_tokens > MAX_TOKEN_LIMIT:
                     content = msg["content"]
                     chars_per_chunk = int(MAX_TOKEN_LIMIT * (len(content) / msg_tokens) * 0.9)
                     for i in range(0, len(content), chars_per_chunk):
                         chunk_content = content[i:i + chars_per_chunk]
-                        message_chunks.append([{"role": "system", "content": system_prompt}, {"role": msg["role"], "content": chunk_content}])
+                        message_chunks.append([{"role": "system", "content": system_prompt}, {"role": msg["role"], "content": chunk_content}, context_message])
                 elif current_tokens + msg_tokens > MAX_TOKEN_LIMIT and current_chunk:
-                    message_chunks.append(current_chunk)
+                    message_chunks.append(current_chunk + [context_message])
                     current_chunk = [{"role": "system", "content": system_prompt}, msg]
                     current_tokens = count_tokens([{"role": "system", "content": system_prompt}]) + msg_tokens
                 else:
@@ -510,12 +524,14 @@ async def call_llm(
                     current_tokens += msg_tokens
 
             if current_chunk:
-                message_chunks.append(current_chunk)
+                message_chunks.append(current_chunk + [context_message])
 
-            for chunk in message_chunks:
+            for idx, chunk in enumerate(message_chunks):
+                logger.debug(f"Streaming chunk {idx + 1}/{len(message_chunks)} with {count_tokens(chunk)} tokens")
                 async for response in stream_ollama_response(chunk, is_arabic, context, context_metadata, total_tokens, max_tokens, temperature, system_prompt):
                     yield response
         else:
+            logger.debug(f"Streaming single message with {total_tokens} tokens")
             async for response in stream_ollama_response(messages, is_arabic, context, context_metadata, total_tokens, max_tokens, temperature, system_prompt):
                 yield response
 

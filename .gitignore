@@ -31,3 +31,4 @@ __pycache__
 .env
 
 backend/uploads
+/backend/ollama_message_log.jsonl

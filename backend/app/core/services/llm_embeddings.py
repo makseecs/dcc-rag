@@ -33,15 +33,15 @@ class LLMEmbeddingHandler:
             raise ValueError(f"Model {self.model} not available in Ollama")
         
         # Set dimension based on model (confirm with a test embedding)
-        test_embedding = self._generate_single_embedding("test")
+        test_embedding = self._generate_single_embedding("test", self.model)
         self.dimension = test_embedding.shape[-1]
         logger.info(f"Embedding dimension: {self.dimension}")
 
-    def _generate_single_embedding(self, text: str) -> np.ndarray:
+    def _generate_single_embedding(self, text: str, model_name) -> np.ndarray:
         """Generate embedding for a single text using Ollama REST API."""
         try:
             payload = {
-                "model": self.model,
+                "model": model_name or self.model,
                 "prompt": text
             }
             response = requests.post(f"{self.api_url}/api/embeddings", json=payload)
@@ -52,7 +52,7 @@ class LLMEmbeddingHandler:
             logger.error(f"Error generating single embedding: {str(e)}")
             raise
 
-    async def generate_embeddings(self, texts: List[str]) -> np.ndarray:
+    async def generate_embeddings(self, texts: List[str], model_name) -> np.ndarray:
         """Generate embeddings for a list of texts using Ollama."""
         try:
             embeddings = []
@@ -77,7 +77,7 @@ class LLMEmbeddingHandler:
                 # Generate embeddings for the batch
                 batch_embeddings = []
                 for text in batch:
-                    embedding = self._generate_single_embedding(text)
+                    embedding = self._generate_single_embedding(text, model_name)
                     batch_embeddings.append(embedding)
                 
                 embeddings.extend(batch_embeddings)
@@ -94,7 +94,7 @@ class LLMEmbeddingProcessor:
         """Initialize the embedding handler and FAISS utilities."""
         self.embedding_handler = LLMEmbeddingHandler()
     
-    async def generate_query_embedding(self, prompt: str) -> np.ndarray:
+    async def generate_query_embedding(self, prompt: str, model_name) -> np.ndarray:
         """Generate and normalize a query embedding for a single prompt."""
         # Validate prompt
         if not isinstance(prompt, str):
@@ -106,7 +106,7 @@ class LLMEmbeddingProcessor:
         logger.debug(f"Normalized prompt: {normalized_prompt}")
         
         # Generate embedding
-        query_embedding = await self.embedding_handler.generate_embeddings([normalized_prompt])
+        query_embedding = await self.embedding_handler.generate_embeddings([normalized_prompt], model_name)
         query_embedding = query_embedding.astype('float32')
         
         # Normalize embedding using FAISS L2 normalization

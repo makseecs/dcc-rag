@@ -30,14 +30,7 @@ Response Structure:
     Argument or Discussion: Engage in constructive argument or discussion, providing evidence from the Quran and Hadith.
     Conclusion: Summarize the main points and reiterate the argument or discussion.
     Summary: Provide a brief summary of the response in the same language as the user's question.
-
-    References: Include references for every argument or discussion from the Quran and Hadith.
-    The example format of the response is as follows:
-        - Quran: Surah Al-Baqarah, Ayah 2
-        - Hadith: Sahih Bukhari, Book 1, Hadith 1
-        - Event: Battle of Badr, Year 2 AH
-        - Personality: Prophet Muhammad (PBUH)
-        - Islamic Context: The significance of the Battle of Badr in Islamic history.
+    
 
     Formatting Rules:
     - Format your response using Markdown syntax as follows:

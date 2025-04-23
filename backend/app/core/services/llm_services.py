@@ -9,12 +9,16 @@ import json
 import ollama
 import tiktoken
 import numpy as np
+from numpy import dot
+from numpy.linalg import norm
+
 from typing import AsyncGenerator, List, Optional, Tuple, Union, Dict
 
 from sentence_transformers import SentenceTransformer, util
 
 from bson import ObjectId
 
+from app.core.services.llm_embeddings import LLMEmbeddingHandler
 from app.core.services.knowledge_base_service import retrieve_relevant_chunks
 from app.core.config import settings, db
 from app.core.models import ChatMessage
@@ -306,6 +310,8 @@ def format_to_markdown(text: str) -> str:
 
     text = text.replace("**", "**").replace("__", "**").replace("*", "*").replace("_", "_")
     return f"{text}\n\n"
+def cosine_similarity(a: List[float], b: List[float]) -> float:
+    return dot(a, b) / (norm(a) * norm(b))
 
 async def call_llm(
     prompt: str,
@@ -313,7 +319,7 @@ async def call_llm(
     chat_history: List[Union["ChatMessage", dict]] = None,
     session_id: str = None,
     doc_id: str = None,
-    temperature: float = 0.3,
+    temperature: float = 0.5,
     timeout: int = 30,
     system_prompt: str = settings.SYSTEM_PROMPT_ENGLISH
 ) -> AsyncGenerator[dict, None]:
@@ -438,23 +444,70 @@ async def call_llm(
         # Step 3: Process Chat History (Only if Relevant)
         messages = [{"role": "system", "content": system_prompt}]
         if chat_history:
-            logger.info(f"Checking chat history relevance, history_length: {len(chat_history)}")
-            # Heuristic to detect if history is relevant
-            history_keywords = [
-                "previous", "earlier", "last time", "before", "past",
-                "yesterday", "previously", "history", "prior", "recent"
-            ]
-            is_history_relevant = any(keyword in prompt.lower() for keyword in history_keywords)
+            logger.info(f"Processing chat history for relevance, history_length: {len(chat_history)}")
             
-            if is_history_relevant:
-                logger.debug("History deemed relevant based on keyword match")
-                filtered_history = await filter_relevant_history(chat_history, prompt, max_history_tokens)
-                logger.debug(f"Filtered history: {len(filtered_history)} messages after relevance filtering")
-                summarized_history = await summarize_history(filtered_history, max_history_tokens)
-                logger.debug(f"Summarized history: {len(summarized_history)} messages after summarization")
-                messages.extend(summarized_history)
+            # Convert chat history to a list of strings for embedding
+            history_texts = []
+            for msg in chat_history:
+                if isinstance(msg, dict) and "content" in msg and "role" in msg:
+                    history_texts.append(msg["content"])
+                elif hasattr(msg, "content") and hasattr(msg, "role"):
+                    history_texts.append(msg.content)
+            
+            if history_texts:
+                try:
+                    # Use an embedding model to compute similarity between prompt and history
+                    embeddings_collection = db["embeddings"]
+                    embedding_handler = LLMEmbeddingHandler()
+                    prompt_embedding = await embedding_handler.generate_embeddings(prompt, chat["llm_model_name"])
+                    history_embeddings = await embedding_handler.generate_embeddings(history_texts, chat["llm_model_name"])
+                    
+                    # Calculate cosine similarity between prompt and each history entry
+                    similarities = [
+                        cosine_similarity(prompt_embedding, history_emb)
+                        for history_emb in history_embeddings
+                    ]
+                    
+                    # Select history entries with similarity above a threshold
+                    similarity_threshold = user_settings.get("HISTORY_SIMILARITY_THRESHOLD", 0.7)
+                    relevant_history_indices = [
+                        i for i, sim in enumerate(similarities) if sim >= similarity_threshold
+                    ]
+                    
+                    if relevant_history_indices:
+                        logger.debug(f"Found {len(relevant_history_indices)} relevant history entries")
+                        # Sort by similarity (descending) and respect token limits
+                        relevant_history = [
+                            chat_history[i] for i in sorted(
+                                relevant_history_indices,
+                                key=lambda x: similarities[x],
+                                reverse=True
+                            )
+                        ]
+                        
+                        # Filter and summarize history to fit within token limits
+                        filtered_history = await filter_relevant_history(
+                            relevant_history, prompt, max_history_tokens
+                        )
+                        logger.debug(f"Filtered history: {len(filtered_history)} messages")
+                        
+                        summarized_history = await summarize_history(
+                            filtered_history, max_history_tokens
+                        )
+                        logger.debug(f"Summarized history: {len(summarized_history)} messages")
+                        
+                        messages.extend(summarized_history)
+                    else:
+                        logger.debug("No relevant history found based on semantic similarity")
+                except Exception as e:
+                    logger.error(f"Failed to process history with embeddings: {str(e)}")
+                    # Fallback to minimal history (e.g., last 1-2 messages) if embedding fails
+                    filtered_history = chat_history[-2:] if len(chat_history) > 2 else chat_history
+                    summarized_history = await summarize_history(filtered_history, max_history_tokens)
+                    messages.extend(summarized_history)
+                    logger.debug(f"Fallback: Used last {len(summarized_history)} messages")
             else:
-                logger.debug("No history included: query does not reference past conversations")
+                logger.debug("Chat history is empty or malformed, skipping")
         else:
             logger.debug("No chat history provided")
 

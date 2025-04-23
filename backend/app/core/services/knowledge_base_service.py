@@ -1106,8 +1106,8 @@ async def calculate_embeddings(text1: str, text2: str):
     try:
         processor = LLMEmbeddingProcessor()
         # Generate embeddings for both texts
-        embedding1 = await processor.generate_query_embedding(text1)
-        embedding2 = await processor.generate_query_embedding(text2)
+        embedding1 = await processor.generate_query_embedding(text1, model=settings.MODEL_NAME)
+        embedding2 = await processor.generate_query_embedding(text2, model=settings.MODEL_NAME)
         print(f"EMBEDDINGS 1: {embedding1}")
         print(f"EMBEDDINGS 2: {embedding2}")
         # Calculate cosine similarity
